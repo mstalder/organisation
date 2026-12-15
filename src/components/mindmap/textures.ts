@@ -1,0 +1,323 @@
+import * as THREE from "three";
+import { STATUS_META, type Board, type Task } from "@/lib/types";
+import type { LayoutNode, NodeKind } from "./layout";
+
+// Erzeugt die Canvas-Texturen für Karten, Ebenen und Leuchteffekte. Texturen werden
+// über einen Schlüssel geteilt und per Referenzzählung freigegeben.
+
+export interface TexRef {
+  key: string;
+  texture: THREE.CanvasTexture;
+}
+
+const MAX_TEXTURE = 4096;
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function hexToRgba(hex: string, alpha: number) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+export function cornerRadius(kind: NodeKind) {
+  return kind === "root" ? 12 : 9;
+}
+
+export class TextureFactory {
+  private cache = new Map<string, THREE.CanvasTexture>();
+  private refs = new Map<string, number>();
+  private measureCtx: CanvasRenderingContext2D;
+  readonly scale: number;
+  family: string;
+
+  constructor(private anisotropy: number) {
+    this.family = getComputedStyle(document.body).fontFamily || "system-ui, sans-serif";
+    this.scale = Math.min(4, Math.max(2, Math.round(window.devicePixelRatio * 1.5)));
+    this.measureCtx = document.createElement("canvas").getContext("2d")!;
+  }
+
+  refreshFont() {
+    this.family = getComputedStyle(document.body).fontFamily || this.family;
+  }
+
+  font(weight: number, size: number) {
+    return `${weight} ${size}px ${this.family}`;
+  }
+
+  measure(text: string, weight: number, size: number) {
+    this.measureCtx.font = this.font(weight, size);
+    return this.measureCtx.measureText(text).width;
+  }
+
+  preferredWidth = (kind: NodeKind, title: string, task: Task | null) => {
+    if (kind === "branch") return this.measure(title, 600, 13) + 30 + (task ? 14 : 0);
+    if (kind === "leaf") {
+      const right = task ? this.pillWidth(task) + 12 : this.measure("ziehen ⇢", 500, 11) + 16;
+      return this.measure(title, 600, 12) + 22 + right;
+    }
+    return 136;
+  };
+
+  private pillWidth(task: Task) {
+    return this.measure(STATUS_META[task.status].label, 500, 11) + 23;
+  }
+
+  private ellipsize(text: string, max: number, weight: number, size: number) {
+    if (this.measure(text, weight, size) <= max) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (this.measure(text.slice(0, mid) + "…", weight, size) <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    return text.slice(0, lo).trimEnd() + "…";
+  }
+
+  private wrap(text: string, max: number, weight: number, size: number, maxLines: number) {
+    const words = text.split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let line = "";
+    for (const word of words) {
+      const candidate = line ? `${line} ${word}` : word;
+      if (this.measure(candidate, weight, size) <= max || !line) line = candidate;
+      else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    if (line) lines.push(line);
+    if (lines.length <= maxLines) return lines.map((l) => this.ellipsize(l, max, weight, size));
+    const kept = lines.slice(0, maxLines);
+    kept[maxLines - 1] = this.ellipsize(lines.slice(maxLines - 1).join(" "), max, weight, size);
+    return kept;
+  }
+
+  private canvas(w: number, h: number, scale = this.scale): [HTMLCanvasElement, CanvasRenderingContext2D, number] {
+    const s = Math.min(scale, MAX_TEXTURE / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.ceil(w * s));
+    canvas.height = Math.max(1, Math.ceil(h * s));
+    const ctx = canvas.getContext("2d")!;
+    ctx.scale(canvas.width / w, canvas.height / h);
+    return [canvas, ctx, s];
+  }
+
+  private acquire(key: string, draw: () => HTMLCanvasElement): TexRef {
+    let texture = this.cache.get(key);
+    if (!texture) {
+      texture = new THREE.CanvasTexture(draw());
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = this.anisotropy;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.generateMipmaps = true;
+      this.cache.set(key, texture);
+    }
+    this.refs.set(key, (this.refs.get(key) ?? 0) + 1);
+    return { key, texture };
+  }
+
+  release(key: string) {
+    const count = (this.refs.get(key) ?? 0) - 1;
+    if (count > 0) {
+      this.refs.set(key, count);
+      return;
+    }
+    this.refs.delete(key);
+    this.cache.get(key)?.dispose();
+    this.cache.delete(key);
+  }
+
+  disposeAll() {
+    for (const texture of this.cache.values()) texture.dispose();
+    this.cache.clear();
+    this.refs.clear();
+  }
+
+  // --- Karten -----------------------------------------------------------------------
+
+  card(n: LayoutNode, board: Board): TexRef {
+    const status = n.task?.status ?? "-";
+    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.title}|${this.family}`;
+    return this.acquire(key, () => this.drawCard(n, board));
+  }
+
+  private drawCard(n: LayoutNode, board: Board) {
+    const { w, h } = n;
+    const [canvas, ctx] = this.canvas(w, h);
+    ctx.textBaseline = "middle";
+
+    if (n.kind === "root") {
+      roundRect(ctx, 0, 0, w, h, 12);
+      ctx.fillStyle = board.color;
+      ctx.fill();
+      ctx.fillStyle = "#0F0F14";
+      ctx.font = this.font(700, 13);
+      ctx.textAlign = "center";
+      const lines = this.wrap(n.title, w - 16, 700, 13, 2);
+      const lh = 16;
+      const start = h / 2 - ((lines.length - 1) * lh) / 2;
+      lines.forEach((line, i) => ctx.fillText(line, w / 2, start + i * lh + 0.5));
+      return canvas;
+    }
+
+    if (n.kind === "branch") {
+      roundRect(ctx, 1, 1, w - 2, h - 2, 9);
+      ctx.fillStyle = "#1C1C26";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = board.color;
+      ctx.stroke();
+      const dotSpace = n.task ? 14 : 0;
+      ctx.fillStyle = "#ECECF1";
+      ctx.font = this.font(600, 13);
+      ctx.textAlign = "center";
+      ctx.fillText(this.ellipsize(n.title, w - 20 - dotSpace, 600, 13), (w - dotSpace) / 2, h / 2 + 0.5);
+      if (n.task) {
+        ctx.beginPath();
+        ctx.arc(w - 14, h / 2, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = STATUS_META[n.task.status].color;
+        ctx.fill();
+      }
+      return canvas;
+    }
+
+    roundRect(ctx, 0.5, 0.5, w - 1, h - 1, 9);
+    ctx.fillStyle = "#1C1C26";
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#2A2A38";
+    ctx.stroke();
+
+    let right: number;
+    if (n.task) {
+      const meta = STATUS_META[n.task.status];
+      ctx.font = this.font(500, 11);
+      const labelW = ctx.measureText(meta.label).width;
+      const pw = labelW + 23;
+      const ph = 20;
+      const px = w - 6 - pw;
+      roundRect(ctx, px, (h - ph) / 2, pw, ph, 5);
+      ctx.fillStyle = "#2A2140";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(px + 9.5, h / 2, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = meta.color;
+      ctx.fill();
+      ctx.fillStyle = "#C4B5FD";
+      ctx.textAlign = "left";
+      ctx.fillText(meta.label, px + 17, h / 2 + 0.5);
+      right = px - 6;
+    } else {
+      ctx.font = this.font(500, 11);
+      const hint = "ziehen ⇢";
+      const hintW = ctx.measureText(hint).width;
+      ctx.fillStyle = "#6E6E85";
+      ctx.textAlign = "right";
+      ctx.fillText(hint, w - 10, h / 2 + 0.5);
+      right = w - 10 - hintW - 8;
+    }
+
+    const done = n.task?.status === "erledigt";
+    ctx.font = this.font(600, 12);
+    ctx.textAlign = "left";
+    ctx.fillStyle = done ? "#A1A1B5" : "#ECECF1";
+    const title = this.ellipsize(n.title, right - 10, 600, 12);
+    ctx.fillText(title, 10, h / 2 + 0.5);
+    if (done) ctx.fillRect(10, h / 2, ctx.measureText(title).width, 1);
+    return canvas;
+  }
+
+  // --- Ebene (Platte) ------------------------------------------------------------------
+
+  plate(board: Board, w: number, h: number, taskCount: number, empty: boolean): TexRef {
+    const key = `plate|${board.id}|${board.color}|${board.letter}|${board.title}|${w}x${h}|${taskCount}|${empty}|${this.family}`;
+    return this.acquire(key, () => {
+      const [canvas, ctx] = this.canvas(w, h, 2);
+      roundRect(ctx, 0.5, 0.5, w - 1, h - 1, 14);
+      ctx.fillStyle = hexToRgba(board.color, 0.06);
+      ctx.fill();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = hexToRgba(board.color, 0.55);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      roundRect(ctx, 12, 12, 16, 16, 4);
+      ctx.fillStyle = board.color;
+      ctx.fill();
+      ctx.fillStyle = "#0F0F14";
+      ctx.font = this.font(700, 9);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(board.letter, 20, 20.5);
+
+      ctx.textAlign = "left";
+      ctx.font = this.font(600, 12);
+      ctx.fillStyle = "#C9C9D6";
+      const title = this.ellipsize(board.title, w - 140, 600, 12);
+      ctx.fillText(title, 36, 20.5);
+      const tw = ctx.measureText(title).width;
+      ctx.font = this.font(500, 12);
+      ctx.fillStyle = "#8A8AA0";
+      ctx.fillText(`· ${taskCount} ${taskCount === 1 ? "Task" : "Tasks"}`, 36 + tw + 6, 20.5);
+
+      if (empty) {
+        ctx.font = this.font(500, 12);
+        ctx.fillStyle = "#8A8AA0";
+        const lines = this.wrap("Noch keine Mindmap. Klicke auf das Board und füge den ersten Knoten hinzu.", 200, 500, 12, 3);
+        lines.forEach((line, i) => ctx.fillText(line, 14 + 136 + 26, 60 + i * 17));
+      }
+      return canvas;
+    });
+  }
+
+  // --- Leuchtrahmen (Hervorhebung, Auswahl, Ablageziel) -------------------------------------
+
+  static readonly GLOW_PAD = 30;
+
+  glow(w: number, h: number, radius: number, glow: string, ring: string, border: string): TexRef {
+    const key = `glow|${w}x${h}|${radius}|${glow}|${ring}|${border}`;
+    return this.acquire(key, () => {
+      const pad = TextureFactory.GLOW_PAD;
+      const [canvas, ctx, s] = this.canvas(w + pad * 2, h + pad * 2, 2);
+      ctx.save();
+      ctx.shadowColor = glow;
+      ctx.shadowBlur = 24 * s;
+      ctx.fillStyle = glow;
+      roundRect(ctx, pad - 4, pad - 4, w + 8, h + 8, radius + 4);
+      ctx.fill();
+      ctx.restore();
+      ctx.globalCompositeOperation = "destination-out";
+      roundRect(ctx, pad, pad, w, h, radius);
+      ctx.fill();
+      ctx.globalCompositeOperation = "source-over";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = ring;
+      roundRect(ctx, pad - 2, pad - 2, w + 4, h + 4, radius + 2);
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = border;
+      roundRect(ctx, pad + 1, pad + 1, w - 2, h - 2, Math.max(1, radius - 1));
+      ctx.stroke();
+      return canvas;
+    });
+  }
+
+  dot(): TexRef {
+    return this.acquire("dot", () => {
+      const [canvas, ctx] = this.canvas(32, 32, 2);
+      const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+      g.addColorStop(0, "rgba(255,255,255,1)");
+      g.addColorStop(0.35, "rgba(255,255,255,0.55)");
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 32, 32);
+      return canvas;
+    });
+  }
+}

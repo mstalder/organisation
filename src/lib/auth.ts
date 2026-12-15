@@ -1,0 +1,133 @@
+import { createHash, randomBytes } from "node:crypto";
+import { cookies } from "next/headers";
+import { query } from "./db";
+import { burnPasswordCheck, hashPassword, verifyPassword } from "./password";
+import type { Role, SessionUser } from "./types";
+
+// Sitzungen liegen in Postgres. Im Cookie steht ein zufälliges Token, in der Datenbank
+// nur dessen SHA-256-Hash. Abmelden und Passwortwechsel können Sitzungen sofort beenden.
+
+export const SESSION_COOKIE = "ib_session";
+const REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
+const SHORT_MS = 24 * 60 * 60 * 1000;
+const MAX_FAILED = 8;
+const LOCK_MINUTES = 10;
+
+function hashToken(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+interface UserRow {
+  id: number;
+  username: string;
+  display_name: string;
+  role: Role;
+}
+
+function toUser(row: UserRow): SessionUser {
+  return { id: row.id, username: row.username, displayName: row.display_name, role: row.role };
+}
+
+export type LoginResult =
+  | { ok: true; user: SessionUser }
+  | { ok: false; reason: "invalid" | "locked"; minutes?: number };
+
+export async function login(usernameInput: string, password: string, remember: boolean): Promise<LoginResult> {
+  const username = usernameInput.trim().toLowerCase();
+  const { rows } = await query<UserRow & { password_hash: string; locked_minutes: number | null }>(
+    `SELECT id, username, display_name, role, password_hash,
+            CASE WHEN locked_until > now() THEN ceil(extract(epoch FROM locked_until - now()) / 60)::int END AS locked_minutes
+       FROM users WHERE username = $1`,
+    [username],
+  );
+  const row = rows[0];
+  if (!row) {
+    await burnPasswordCheck(password);
+    return { ok: false, reason: "invalid" };
+  }
+  if (row.locked_minutes) return { ok: false, reason: "locked", minutes: row.locked_minutes };
+
+  if (!(await verifyPassword(password, row.password_hash))) {
+    await query(
+      `UPDATE users
+          SET failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END,
+              locked_until = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END
+        WHERE id = $1`,
+      [row.id, MAX_FAILED, LOCK_MINUTES],
+    );
+    return { ok: false, reason: "invalid" };
+  }
+
+  await query("UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1", [row.id]);
+  await query("DELETE FROM sessions WHERE expires_at < now()");
+  await startSession(row.id, remember);
+  return { ok: true, user: toUser(row) };
+}
+
+async function startSession(userId: number, remember: boolean) {
+  const token = randomBytes(32).toString("base64url");
+  const ttl = remember ? REMEMBER_MS : SHORT_MS;
+  await query("INSERT INTO sessions (id, user_id, expires_at) VALUES ($1, $2, $3)", [
+    hashToken(token),
+    userId,
+    new Date(Date.now() + ttl),
+  ]);
+  const store = await cookies();
+  store.set(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    ...(remember ? { maxAge: Math.floor(REMEMBER_MS / 1000) } : {}),
+  });
+}
+
+/** Aktueller Benutzer aus dem Sitzungs-Cookie, oder null. */
+export async function getSessionUser(): Promise<(SessionUser & { sessionId: string }) | null> {
+  const store = await cookies();
+  const token = store.get(SESSION_COOKIE)?.value;
+  if (!token) return null;
+  const sessionId = hashToken(token);
+  const { rows } = await query<UserRow>(
+    `SELECT u.id, u.username, u.display_name, u.role
+       FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.id = $1 AND s.expires_at > now()`,
+    [sessionId],
+  );
+  return rows[0] ? { ...toUser(rows[0]), sessionId } : null;
+}
+
+export async function logout() {
+  const store = await cookies();
+  const token = store.get(SESSION_COOKIE)?.value;
+  if (token) await query("DELETE FROM sessions WHERE id = $1", [hashToken(token)]);
+  store.delete(SESSION_COOKIE);
+}
+
+/** Prüft das aktuelle Passwort und setzt ein neues. Andere Sitzungen des Benutzers werden beendet. */
+export async function changeOwnPassword(
+  userId: number,
+  keepSessionId: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<boolean> {
+  const { rows } = await query<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1", [userId]);
+  if (!rows[0] || !(await verifyPassword(currentPassword, rows[0].password_hash))) return false;
+  await setPassword(userId, newPassword);
+  await query("DELETE FROM sessions WHERE user_id = $1 AND id <> $2", [userId, keepSessionId]);
+  return true;
+}
+
+/** Setzt ein Passwort ohne Prüfung des alten (nur für Admins) und beendet alle Sitzungen des Benutzers. */
+export async function resetPassword(userId: number, newPassword: string) {
+  await setPassword(userId, newPassword);
+  await query("DELETE FROM sessions WHERE user_id = $1", [userId]);
+}
+
+async function setPassword(userId: number, newPassword: string) {
+  const hash = await hashPassword(newPassword);
+  await query(
+    "UPDATE users SET password_hash = $2, password_changed_at = now(), failed_logins = 0, locked_until = NULL WHERE id = $1",
+    [userId, hash],
+  );
+}

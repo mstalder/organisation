@@ -1,0 +1,1214 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import {
+  STATUS_META,
+  type AppState,
+  type Board,
+  type MindNode,
+  type SessionUser,
+  type Status,
+  type Task,
+} from "@/lib/types";
+import AccountDialog from "./AccountDialog";
+import BoardDialog from "./BoardDialog";
+import BoardsView from "./BoardsView";
+import { api, initials, useStored } from "./client";
+import { positionAt, sameTarget, type DragState, type DropTarget } from "./dnd";
+import {
+  ChevronDownIcon,
+  CubeIcon,
+  ExpandIcon,
+  EyeIcon,
+  EyeOffIcon,
+  LayersIcon,
+  LogoIcon,
+  PlusIcon,
+  SplitIcon,
+  TargetIcon,
+} from "./Icons";
+import Kanban, { sortTasks, type BoardMode } from "./Kanban";
+import type { MindmapHandle } from "./mindmap/MindmapCanvas";
+import { nodeKey, selectionKey, type Layout3d, type MindSelection } from "./mindmap/keys";
+import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
+import TaskDrawer, { type TaskPatchBody } from "./TaskDrawer";
+import { useAppData, type MutationResult } from "./useAppData";
+
+// three.js nur im Browser laden – das hält das erste Bundle klein.
+const MindmapCanvas = dynamic(() => import("./mindmap/MindmapCanvas"), {
+  ssr: false,
+  loading: () => <div className="stage-loading">3D-Ansicht wird geladen …</div>,
+});
+
+type View = "split" | "mindmap" | "board" | "boards";
+type NodeDrag = Extract<DragState, { kind: "node" }>;
+type TaskDrag = Extract<DragState, { kind: "task" }>;
+type BoardValues = { title: string; letter: string; color: string };
+
+const VIEWS: { id: View; label: string }[] = [
+  { id: "boards", label: "Boards" },
+  { id: "board", label: "Board" },
+  { id: "mindmap", label: "Mindmap" },
+  { id: "split", label: "Split-View" },
+];
+
+const MODES: { id: BoardMode; label: string }[] = [
+  { id: "einzeln", label: "Einzeln" },
+  { id: "ebenen", label: "Ebenen" },
+  { id: "gestapelt", label: "Gestapelt" },
+];
+
+const DRAG_THRESHOLD = 6;
+
+/** Stabile Funktion, die immer die neueste Version von fn aufruft (für Props und Listener). */
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  useLayoutEffect(() => {
+    ref.current = fn;
+  });
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
+function descendantIds(nodes: MindNode[], rootId: number): Set<number> {
+  const children = new Map<number, number[]>();
+  for (const n of nodes) {
+    if (n.parentId === null) continue;
+    const list = children.get(n.parentId);
+    if (list) list.push(n.id);
+    else children.set(n.parentId, [n.id]);
+  }
+  const out = new Set<number>();
+  const stack = [rootId];
+  while (stack.length > 0) {
+    for (const child of children.get(stack.pop()!) ?? []) {
+      if (out.has(child)) continue;
+      out.add(child);
+      stack.push(child);
+    }
+  }
+  return out;
+}
+
+function nextSiblingPosition(nodes: MindNode[], boardId: number, parentId: number | null, exclude?: number) {
+  let max = 0;
+  for (const n of nodes) {
+    if (n.boardId === boardId && n.parentId === parentId && n.id !== exclude) max = Math.max(max, n.position);
+  }
+  return max + 1;
+}
+
+// Temporäre (negative) IDs nach dem Anlegen lokal durch die echten ersetzen.
+function remapTask(s: AppState, from: number, to: number): AppState {
+  if (!s.tasks.some((t) => t.id === from)) return s;
+  return { ...s, tasks: s.tasks.map((t) => (t.id === from ? { ...t, id: to } : t)) };
+}
+
+function remapNode(s: AppState, from: number, to: number): AppState {
+  if (!s.nodes.some((n) => n.id === from)) return s;
+  return {
+    ...s,
+    nodes: s.nodes.map((n) =>
+      n.id === from || n.parentId === from
+        ? { ...n, id: n.id === from ? to : n.id, parentId: n.parentId === from ? to : n.parentId }
+        : n,
+    ),
+    tasks: s.tasks.map((t) => (t.nodeId === from ? { ...t, nodeId: to } : t)),
+  };
+}
+
+function remapBoard(s: AppState, from: number, to: number): AppState {
+  if (!s.boards.some((b) => b.id === from)) return s;
+  return {
+    boards: s.boards.map((b) => (b.id === from ? { ...b, id: to } : b)),
+    nodes: s.nodes.map((n) => (n.boardId === from ? { ...n, boardId: to } : n)),
+    tasks: s.tasks.map((t) => (t.boardId === from ? { ...t, boardId: to } : t)),
+  };
+}
+
+function ghostTransform(d: DragState, x: number, y: number) {
+  return d.kind === "task"
+    ? `translate3d(${Math.round(x - d.offsetX)}px, ${Math.round(y - d.offsetY)}px, 0)`
+    : `translate3d(${Math.round(x + 14)}px, ${Math.round(y + 12)}px, 0)`;
+}
+
+function plural(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export default function Workspace({ user, initialState }: { user: SessionUser; initialState: AppState }) {
+  const { state, mutate, setLocal, toast, toasts } = useAppData(initialState);
+
+  // Ansicht, Ebenen und 3D-Darstellung merkt sich der Browser.
+  const [storedView, setView] = useStored<View>("ib:view", '"split"');
+  const [storedMode, setMode] = useStored<BoardMode>("ib:mode", '"ebenen"');
+  const [storedLayout, setLayout3d] = useStored<Layout3d>("ib:layout3d", '"flat"');
+  const [storedHidden, setHiddenIds] = useStored<number[]>("ib:hidden", "[]");
+  const [singleId, setSingleId] = useStored<number | null>("ib:single", "null");
+  const view: View = VIEWS.some((v) => v.id === storedView) ? storedView : "split";
+  const mode: BoardMode = MODES.some((m) => m.id === storedMode) ? storedMode : "ebenen";
+  const layout3d: Layout3d = storedLayout === "stack" ? "stack" : "flat";
+
+  // --- abgeleitete Daten -----------------------------------------------------------------
+
+  const boards = useMemo(
+    () => [...state.boards].sort((a, b) => a.position - b.position || a.id - b.id),
+    [state.boards],
+  );
+  const boardById = useMemo(() => new Map(boards.map((b) => [b.id, b])), [boards]);
+  const hidden = useMemo(
+    () => new Set(Array.isArray(storedHidden) ? storedHidden.filter((id) => typeof id === "number") : []),
+    [storedHidden],
+  );
+  const singleBoard = boards.find((b) => b.id === singleId) ?? boards.find((b) => !hidden.has(b.id)) ?? boards[0] ?? null;
+  const visibleBoards = useMemo(
+    () => (mode === "einzeln" ? (singleBoard ? [singleBoard] : []) : boards.filter((b) => !hidden.has(b.id))),
+    [mode, singleBoard, boards, hidden],
+  );
+  const visibleIds = useMemo(() => new Set(visibleBoards.map((b) => b.id)), [visibleBoards]);
+  const mindNodes = useMemo(() => state.nodes.filter((n) => visibleIds.has(n.boardId)), [state.nodes, visibleIds]);
+  const mindTasks = useMemo(() => state.tasks.filter((t) => visibleIds.has(t.boardId)), [state.tasks, visibleIds]);
+  const nodeById = useMemo(() => new Map(state.nodes.map((n) => [n.id, n])), [state.nodes]);
+  const nodeTitles = useMemo(() => new Map(state.nodes.map((n) => [n.id, n.title])), [state.nodes]);
+  const taskById = useMemo(() => new Map(state.tasks.map((t) => [t.id, t])), [state.tasks]);
+  const taskByNode = useMemo(() => {
+    const map = new Map<number, Task>();
+    for (const t of state.tasks) if (t.nodeId !== null) map.set(t.nodeId, t);
+    return map;
+  }, [state.tasks]);
+
+  // --- UI-Zustand ------------------------------------------------------------------------
+
+  const [selected, setSelected] = useState<MindSelection | null>(null);
+  const [toolbar, setToolbar] = useState<{ mode: ToolbarMode; key: number }>({ mode: "menu", key: 0 });
+  const [hoverMind, setHoverMind] = useState<MindSelection | null>(null);
+  const [hoverTaskId, setHoverTaskId] = useState<number | null>(null);
+  const [flashTaskId, setFlashTaskId] = useState<number | null>(null);
+  const [drawer, setDrawer] = useState<{ taskId: number; key: number } | null>(null);
+  const [boardDialog, setBoardDialog] = useState<{ boardId: number | null } | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [drag, setDragState] = useState<DragState | null>(null);
+
+  const mindRef = useRef<MindmapHandle | null>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  const idMap = useRef(new Map<number, number>());
+  const tempSeq = useRef(0);
+  const flashTimer = useRef<number | undefined>(undefined);
+
+  const activeSelection = useMemo<MindSelection | null>(() => {
+    if (!selected || !visibleIds.has(selected.boardId)) return null;
+    if (selected.kind === "root") return selected;
+    return nodeById.has(selected.nodeId) ? selected : null;
+  }, [selected, visibleIds, nodeById]);
+
+  // Verknüpfung sichtbar machen: Karte ↔ Knoten.
+  const hoverTask = hoverTaskId !== null ? taskById.get(hoverTaskId) : undefined;
+  const highlightKey = hoverTask && hoverTask.nodeId !== null ? nodeKey(hoverTask.nodeId) : null;
+  const focusNodeId =
+    hoverMind?.kind === "node" ? hoverMind.nodeId : activeSelection?.kind === "node" ? activeSelection.nodeId : null;
+  const highlightTaskId = focusNodeId !== null ? (taskByNode.get(focusNodeId)?.id ?? null) : null;
+
+  const drawerTask = drawer ? taskById.get(drawer.taskId) : undefined;
+  const dialogBoard = boardDialog?.boardId != null ? (boardById.get(boardDialog.boardId) ?? null) : null;
+
+  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
+
+  const dragging = drag !== null;
+  useEffect(() => {
+    document.body.classList.toggle("is-dragging", dragging);
+    return () => document.body.classList.remove("is-dragging");
+  }, [dragging]);
+
+  // --- kleine Helfer ---------------------------------------------------------------------
+
+  const nextTempId = () => {
+    tempSeq.current -= 1;
+    return tempSeq.current;
+  };
+  /** Echte ID zu einer temporären – erst beim Senden auflösen, die Anfragen laufen nacheinander. */
+  const real = (id: number) => idMap.current.get(id) ?? id;
+  const stamp = () => ({ updatedAt: new Date().toISOString(), updatedBy: user.displayName });
+
+  const flash = (taskId: number) => {
+    window.clearTimeout(flashTimer.current);
+    setFlashTaskId(taskId);
+    flashTimer.current = window.setTimeout(() => setFlashTaskId(null), 1700);
+  };
+
+  const openToolbar = (nextMode: ToolbarMode) => setToolbar((t) => ({ mode: nextMode, key: t.key + 1 }));
+
+  /** Liste einer Spalte so, wie das Kanban sie zeigt (ohne den gezogenen Task). */
+  const columnList = (status: Status, lane: number | null, excludeId?: number) =>
+    sortTasks(
+      state.tasks.filter(
+        (t) =>
+          t.status === status && t.id !== excludeId && (lane !== null ? t.boardId === lane : visibleIds.has(t.boardId)),
+      ),
+    );
+
+  /** Sorgt dafür, dass ein Board sichtbar ist (Ebene einblenden bzw. im Einzelmodus wählen). */
+  const reveal = (boardId: number, need: "mindmap" | "board") => {
+    if (mode === "einzeln") {
+      if (singleBoard?.id !== boardId) setSingleId(boardId);
+    } else if (hidden.has(boardId)) {
+      setHiddenIds([...hidden].filter((id) => id !== boardId));
+    }
+    if (view === "boards" || (need === "mindmap" && view === "board") || (need === "board" && view === "mindmap")) {
+      setView("split");
+    }
+  };
+
+  const adoptTask = useStableCallback((from: number, to: number) => {
+    setLocal((s) => remapTask(s, from, to));
+    setDrawer((d) => (d && d.taskId === from ? { ...d, taskId: to } : d));
+    setFlashTaskId((id) => (id === from ? to : id));
+  });
+
+  const adoptNode = useStableCallback((from: number, to: number) => {
+    setLocal((s) => remapNode(s, from, to));
+    setSelected((sel) => (sel?.kind === "node" && sel.nodeId === from ? { ...sel, nodeId: to } : sel));
+  });
+
+  const adoptBoard = useStableCallback((from: number, to: number) => {
+    setLocal((s) => remapBoard(s, from, to));
+    if (singleId === from) setSingleId(to);
+    setSelected((sel) => (sel && sel.boardId === from ? { ...sel, boardId: to } : sel));
+  });
+
+  // --- Änderungen (optimistisch, Server-Antwort gleicht ab) -----------------------------
+
+  const createTask = (input: { boardId: number; nodeId: number | null; title: string; status: Status; position: number }) => {
+    const temp = nextTempId();
+    const optimistic: Task = { id: temp, description: "", dueDate: null, checklist: [], ...input, ...stamp() };
+    void mutate<Task>(
+      (s) => ({ ...s, tasks: [...s.tasks, optimistic] }),
+      async () => {
+        const res = await api<MutationResult<Task>>("POST", "/api/tasks", {
+          ...input,
+          boardId: real(input.boardId),
+          nodeId: input.nodeId === null ? null : real(input.nodeId),
+        });
+        if (res.item) idMap.current.set(temp, res.item.id);
+        return res;
+      },
+    ).then((item) => {
+      if (item) adoptTask(temp, item.id);
+    });
+    return temp;
+  };
+
+  const patchTask = (id: number, patch: TaskPatchBody) => {
+    void mutate<Task>(
+      (s) => ({
+        ...s,
+        tasks: s.tasks.map((t) => {
+          if (t.id !== id) return t;
+          const next: Task = { ...t, ...patch, ...stamp() };
+          // Board gewechselt: die Verknüpfung zur alten Mindmap löst der Server ebenfalls.
+          if (patch.boardId !== undefined && patch.boardId !== t.boardId && patch.nodeId === undefined) next.nodeId = null;
+          return next;
+        }),
+      }),
+      () =>
+        api<MutationResult<Task>>("PATCH", `/api/tasks/${real(id)}`, {
+          ...patch,
+          ...(patch.nodeId != null ? { nodeId: real(patch.nodeId) } : {}),
+          ...(patch.boardId !== undefined ? { boardId: real(patch.boardId) } : {}),
+        }),
+    );
+  };
+
+  const deleteTask = (id: number) => {
+    const title = taskById.get(id)?.title;
+    setDrawer((d) => (d?.taskId === id ? null : d));
+    void mutate(
+      (s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }),
+      () => api<MutationResult<never>>("DELETE", `/api/tasks/${real(id)}`),
+    );
+    toast(`Task «${title ?? ""}» gelöscht`);
+  };
+
+  /** Knoten anlegen; optional gleich einen Task damit verknüpfen. */
+  const createNode = (boardId: number, parentId: number | null, title: string, linkTaskId?: number) => {
+    const temp = nextTempId();
+    const node: MindNode = { id: temp, boardId, parentId, title, position: nextSiblingPosition(state.nodes, boardId, parentId) };
+    void mutate<MindNode>(
+      (s) => ({
+        ...s,
+        nodes: [...s.nodes, node],
+        tasks:
+          linkTaskId === undefined
+            ? s.tasks
+            : s.tasks.map((t) => (t.id === linkTaskId ? { ...t, nodeId: temp, boardId, ...stamp() } : t)),
+      }),
+      async () => {
+        const res = await api<MutationResult<MindNode>>("POST", "/api/nodes", {
+          boardId: real(boardId),
+          parentId: parentId === null ? null : real(parentId),
+          title,
+        });
+        if (!res.item) return res;
+        idMap.current.set(temp, res.item.id);
+        if (linkTaskId === undefined) return res;
+        const linked = await api<MutationResult<Task>>("PATCH", `/api/tasks/${real(linkTaskId)}`, {
+          nodeId: res.item.id,
+          boardId: real(boardId),
+        });
+        return { state: linked.state, item: res.item };
+      },
+    ).then((item) => {
+      if (item) adoptNode(temp, item.id);
+    });
+  };
+
+  const renameNode = (id: number, title: string) => {
+    void mutate(
+      (s) => ({ ...s, nodes: s.nodes.map((n) => (n.id === id ? { ...n, title } : n)) }),
+      () => api<MutationResult<never>>("PATCH", `/api/nodes/${real(id)}`, { title }),
+    );
+  };
+
+  const moveNode = (id: number, parentId: number | null) => {
+    void mutate(
+      (s) => ({
+        ...s,
+        nodes: s.nodes.map((n) =>
+          n.id === id ? { ...n, parentId, position: nextSiblingPosition(s.nodes, n.boardId, parentId, id) } : n,
+        ),
+      }),
+      () => api<MutationResult<never>>("PATCH", `/api/nodes/${real(id)}`, { parentId: parentId === null ? null : real(parentId) }),
+    );
+  };
+
+  const deleteNode = (id: number) => {
+    const title = nodeById.get(id)?.title;
+    setSelected(null);
+    void mutate(
+      (s) => {
+        const gone = descendantIds(s.nodes, id).add(id);
+        return {
+          ...s,
+          nodes: s.nodes.filter((n) => !gone.has(n.id)),
+          tasks: s.tasks.map((t) => (t.nodeId !== null && gone.has(t.nodeId) ? { ...t, nodeId: null } : t)),
+        };
+      },
+      () => api<MutationResult<never>>("DELETE", `/api/nodes/${real(id)}`),
+    );
+    toast(`Knoten «${title ?? ""}» gelöscht – verknüpfte Tasks bleiben im Board.`);
+  };
+
+  const makeTask = (node: MindNode) => {
+    const list = columnList("ideen", mode === "gestapelt" ? node.boardId : null);
+    const id = createTask({
+      boardId: node.boardId,
+      nodeId: node.id,
+      title: node.title,
+      status: "ideen",
+      position: positionAt(list, list.length),
+    });
+    flash(id);
+    toast(`Task «${node.title}» in Ideen angelegt`, "ok");
+  };
+
+  const saveBoard = (boardId: number | null, values: BoardValues) => {
+    setBoardDialog(null);
+    if (boardId !== null) {
+      void mutate(
+        (s) => ({ ...s, boards: s.boards.map((b) => (b.id === boardId ? { ...b, ...values } : b)) }),
+        () => api<MutationResult<never>>("PATCH", `/api/boards/${real(boardId)}`, values),
+      );
+      return;
+    }
+    const temp = nextTempId();
+    const board: Board = {
+      id: temp,
+      ...values,
+      position: Math.max(0, ...state.boards.map((b) => b.position)) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    if (mode === "einzeln") setSingleId(temp);
+    void mutate<Board>(
+      (s) => ({ ...s, boards: [...s.boards, board] }),
+      async () => {
+        const res = await api<MutationResult<Board>>("POST", "/api/boards", values);
+        if (res.item) idMap.current.set(temp, res.item.id);
+        return res;
+      },
+    ).then((item) => {
+      if (item) adoptBoard(temp, item.id);
+    });
+    toast(`Board «${values.title}» angelegt`, "ok");
+  };
+
+  const deleteBoard = (boardId: number) => {
+    const title = boardById.get(boardId)?.title;
+    setBoardDialog(null);
+    void mutate(
+      (s) => ({
+        boards: s.boards.filter((b) => b.id !== boardId),
+        nodes: s.nodes.filter((n) => n.boardId !== boardId),
+        tasks: s.tasks.filter((t) => t.boardId !== boardId),
+      }),
+      () => api<MutationResult<never>>("DELETE", `/api/boards/${real(boardId)}`),
+    );
+    toast(`Board «${title ?? ""}» gelöscht`);
+  };
+
+  // --- Navigation zwischen Mindmap und Board --------------------------------------------
+
+  const openTask = useStableCallback((id: number) => {
+    setDrawer((d) => ({ taskId: id, key: (d?.key ?? 0) + 1 }));
+  });
+
+  const showNode = useStableCallback((nodeId: number) => {
+    const node = nodeById.get(nodeId);
+    if (!node) return;
+    reveal(node.boardId, "mindmap");
+    setSelected({ kind: "node", nodeId, boardId: node.boardId });
+    openToolbar("menu");
+    window.setTimeout(() => mindRef.current?.focusNode(nodeId), 90);
+  });
+
+  const showTask = useStableCallback((taskId: number) => {
+    const task = taskById.get(taskId);
+    if (!task) return;
+    reveal(task.boardId, "board");
+    flash(taskId);
+    window.setTimeout(() => {
+      document
+        .querySelector(`[data-task-id="${taskId}"]`)
+        ?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    }, 90);
+  });
+
+  const showBoardMindmap = useStableCallback((boardId: number) => {
+    reveal(boardId, "mindmap");
+    if (view !== "split") setView("mindmap");
+    const empty = !state.nodes.some((n) => n.boardId === boardId);
+    setSelected({ kind: "root", boardId });
+    openToolbar(empty ? "add" : "menu");
+    window.setTimeout(() => mindRef.current?.focusBoard(boardId), 120);
+  });
+
+  const toggleHidden = useStableCallback((id: number) => {
+    const next = new Set(hidden);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setHiddenIds([...next].filter((x) => boardById.has(x)));
+  });
+
+  const onChip = (boardId: number) => {
+    if (mode === "einzeln") setSingleId(boardId);
+    else toggleHidden(boardId);
+  };
+
+  const onQuickAdd = useStableCallback((boardId: number, status: Status, title: string) => {
+    const list = columnList(status, mode === "gestapelt" ? boardId : null);
+    const id = createTask({ boardId, nodeId: null, title, status, position: positionAt(list, list.length) });
+    flash(id);
+  });
+
+  const logout = useStableCallback(async () => {
+    try {
+      await api("POST", "/api/auth/logout");
+    } catch {
+      // Abmelden lokal trotzdem abschliessen.
+    }
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- volle Navigation: ein Sitzungswechsel soll den ganzen Client-Zustand verwerfen
+    window.location.assign("/login");
+  });
+
+  // --- Drag & Drop zwischen Mindmap und Board -------------------------------------------
+
+  const setDrag = (next: DragState | null) => {
+    dragRef.current = next;
+    setDragState(next);
+  };
+
+  const validMindTarget = (d: DragState, sel: MindSelection) => {
+    if (d.kind === "task") {
+      const task = taskById.get(d.taskId);
+      return !(sel.kind === "node" && task?.nodeId === sel.nodeId);
+    }
+    // Knoten lassen sich nur innerhalb ihres Boards umhängen.
+    if (sel.boardId !== d.boardId) return false;
+    const node = nodeById.get(d.nodeId);
+    if (!node) return false;
+    if (sel.kind === "root") return node.parentId !== null;
+    if (sel.nodeId === node.id || node.parentId === sel.nodeId) return false;
+    return !descendantIds(state.nodes, node.id).has(sel.nodeId);
+  };
+
+  const computeTarget = (d: DragState, x: number, y: number): DropTarget | null => {
+    const el = document.elementFromPoint(x, y);
+    if (!el) return null;
+    if (el.closest("[data-stage]")) {
+      const sel = mindRef.current?.pick(x, y) ?? null;
+      return sel && validMindTarget(d, sel) ? { kind: "mind", sel } : null;
+    }
+    const col = el.closest<HTMLElement>("[data-col]");
+    if (!col) return null;
+    const status = col.dataset.col as Status;
+    const lane = col.dataset.lane ? Number(col.dataset.lane) : null;
+    if (d.kind === "node") {
+      // Der Task landet immer im Board der Mindmap – fremde Bahnen sind kein Ziel.
+      if (lane !== null && lane !== d.boardId) return null;
+      return { kind: "column", status, lane, index: -1 };
+    }
+    let index = 0;
+    for (const card of col.querySelectorAll<HTMLElement>("[data-task-id]")) {
+      if (Number(card.dataset.taskId) === d.taskId) continue;
+      const r = card.getBoundingClientRect();
+      if (y > r.top + r.height / 2) index += 1;
+      else break;
+    }
+    return { kind: "column", status, lane, index };
+  };
+
+  const finishDrag = () => {
+    dragCleanup.current?.();
+    dragCleanup.current = null;
+    setDrag(null);
+    mindRef.current?.setDropTarget(null);
+  };
+
+  const dropNode = (d: NodeDrag, target: DropTarget) => {
+    const node = nodeById.get(d.nodeId);
+    if (!node) return;
+    if (target.kind === "mind") {
+      const parentId = target.sel.kind === "node" ? target.sel.nodeId : null;
+      const parentTitle =
+        target.sel.kind === "node" ? nodeById.get(target.sel.nodeId)?.title : boardById.get(target.sel.boardId)?.title;
+      moveNode(node.id, parentId);
+      toast(`«${node.title}» hängt jetzt unter «${parentTitle ?? ""}»`, "ok");
+      return;
+    }
+    const label = STATUS_META[target.status].label;
+    const existing = taskByNode.get(node.id);
+    const list = columnList(target.status, target.lane, existing?.id);
+    const position = positionAt(list, list.length);
+    if (existing) {
+      if (existing.status !== target.status) {
+        patchTask(existing.id, { status: target.status, position });
+        toast(`«${existing.title}» → ${label}`, "ok");
+      }
+      flash(existing.id);
+      return;
+    }
+    const id = createTask({ boardId: node.boardId, nodeId: node.id, title: node.title, status: target.status, position });
+    flash(id);
+    toast(`Task «${node.title}» in ${label} angelegt`, "ok");
+  };
+
+  const dropTask = (d: TaskDrag, target: DropTarget) => {
+    const task = taskById.get(d.taskId);
+    if (!task) return;
+    if (target.kind === "column") {
+      const boardId = target.lane ?? task.boardId;
+      const list = columnList(target.status, target.lane, task.id);
+      const before = list.filter((t) => t.position < task.position || (t.position === task.position && t.id < task.id)).length;
+      if (target.status === task.status && boardId === task.boardId && before === target.index) return;
+      const patch: TaskPatchBody = { status: target.status, position: positionAt(list, target.index) };
+      if (boardId !== task.boardId) patch.boardId = boardId;
+      patchTask(task.id, patch);
+      flash(task.id);
+      if (patch.boardId !== undefined && task.nodeId !== null) {
+        toast(`«${task.title}» liegt jetzt in «${boardById.get(boardId)?.title ?? ""}» – die Mindmap-Verknüpfung wurde gelöst.`);
+      }
+      return;
+    }
+    const sel = target.sel;
+    if (sel.kind === "root") {
+      createNode(sel.boardId, null, task.title, task.id);
+      flash(task.id);
+      toast(`Knoten «${task.title}» in «${boardById.get(sel.boardId)?.title ?? ""}» angelegt und verknüpft`, "ok");
+      return;
+    }
+    const node = nodeById.get(sel.nodeId);
+    if (!node) return;
+    const other = taskByNode.get(node.id);
+    if (other && other.id !== task.id) {
+      toast(`«${node.title}» ist bereits mit «${other.title}» verknüpft.`, "error");
+      return;
+    }
+    patchTask(task.id, task.boardId === node.boardId ? { nodeId: node.id } : { nodeId: node.id, boardId: node.boardId });
+    flash(task.id);
+    toast(`«${task.title}» ist jetzt mit «${node.title}» verknüpft`, "ok");
+  };
+
+  const dragMove = useStableCallback((x: number, y: number) => {
+    const d = dragRef.current;
+    if (!d) return;
+    if (ghostRef.current) ghostRef.current.style.transform = ghostTransform(d, x, y);
+    const target = computeTarget(d, x, y);
+    if (sameTarget(target, d.target)) return;
+    setDrag({ ...d, target });
+    mindRef.current?.setDropTarget(target?.kind === "mind" ? selectionKey(target.sel) : null);
+  });
+
+  const dragEnd = useStableCallback((x: number, y: number) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const target = computeTarget(d, x, y);
+    finishDrag();
+    if (!target) return;
+    if (d.kind === "node") dropNode(d, target);
+    else dropTask(d, target);
+  });
+
+  const dragCancel = useStableCallback(() => {
+    if (dragRef.current) finishDrag();
+  });
+
+  // Knoten aus der 3D-Szene ziehen (die Szene meldet Start, Bewegung und Ende).
+  const onNodeDragStart = useStableCallback((nodeId: number, x: number, y: number) => {
+    const node = nodeById.get(nodeId);
+    const board = node ? boardById.get(node.boardId) : undefined;
+    if (!node || !board) return;
+    setHoverMind(null);
+    window.getSelection()?.removeAllRanges();
+    setDrag({
+      kind: "node",
+      nodeId,
+      boardId: board.id,
+      boardTitle: board.title,
+      color: board.color,
+      title: node.title,
+      hasTask: taskByNode.has(nodeId),
+      x0: x,
+      y0: y,
+      target: null,
+    });
+  });
+
+  const beginTaskDrag = (taskId: number, card: HTMLElement, x0: number, y0: number) => {
+    const task = taskById.get(taskId);
+    if (!task) return false;
+    const board = boardById.get(task.boardId);
+    const rect = card.getBoundingClientRect();
+    setHoverTaskId(null);
+    window.getSelection()?.removeAllRanges();
+    setDrag({
+      kind: "task",
+      taskId,
+      title: task.title,
+      color: board?.color ?? "#7C3AED",
+      letter: board?.letter ?? "?",
+      width: rect.width,
+      offsetX: x0 - rect.left,
+      offsetY: y0 - rect.top,
+      x0,
+      y0,
+      target: null,
+    });
+    return true;
+  };
+
+  // Karten aus dem Board ziehen: erst nach ein paar Pixeln Bewegung, sonst bleibt es ein Klick.
+  const onCardPointerDown = useStableCallback((e: ReactPointerEvent<HTMLElement>, task: Task) => {
+    if (e.button !== 0 || e.pointerType === "touch" || dragRef.current) return;
+    const card = e.currentTarget;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let started = false;
+
+    function cleanup() {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      if (dragCleanup.current === cleanup) dragCleanup.current = null;
+    }
+    function move(ev: PointerEvent) {
+      if (!started) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) return;
+        started = beginTaskDrag(task.id, card, startX, startY);
+        if (!started) return cleanup();
+      }
+      dragMove(ev.clientX, ev.clientY);
+    }
+    function up(ev: PointerEvent) {
+      cleanup();
+      if (!started) return;
+      // Der Klick nach dem Loslassen soll keine Details öffnen.
+      const swallow = (c: MouseEvent) => {
+        c.stopPropagation();
+        c.preventDefault();
+      };
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+      dragEnd(ev.clientX, ev.clientY);
+    }
+    function cancel() {
+      cleanup();
+      if (started) dragCancel();
+    }
+
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    dragCleanup.current = cleanup;
+  });
+
+  useEffect(() => () => dragCleanup.current?.(), []);
+
+  // --- Mindmap-Ereignisse ----------------------------------------------------------------
+
+  const onMindReady = useCallback((handle: MindmapHandle | null) => {
+    mindRef.current = handle;
+  }, []);
+
+  const onMindHover = useStableCallback((sel: MindSelection | null) => setHoverMind(sel));
+
+  const onMindSelect = useStableCallback((sel: MindSelection | null) => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setSelected(sel);
+    openToolbar("menu");
+  });
+
+  const onMindDoubleClick = useStableCallback((sel: MindSelection) => {
+    setSelected(sel);
+    openToolbar(sel.kind === "root" ? "add" : "rename");
+  });
+
+  // Tastatur: Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl aufheben.
+  const onKeyDown = useStableCallback((e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (dragRef.current) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        dragCancel();
+      }
+      return;
+    }
+    if (drawer || boardDialog || accountOpen || !activeSelection || view === "board" || view === "boards") return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+    if (e.key === "Escape") {
+      setSelected(null);
+      return;
+    }
+    if (target?.closest("button, a[href]")) return;
+    if (e.key === "Tab" && !e.shiftKey) {
+      e.preventDefault();
+      openToolbar("add");
+    } else if (activeSelection.kind === "node") {
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        openToolbar("rename");
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        openToolbar("delete");
+      }
+    }
+  });
+
+  useEffect(() => {
+    // Fenster verliert den Fokus (z. B. App-Wechsel): laufendes Ziehen abbrechen statt später abzulegen.
+    const onBlur = () => dragCancel();
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [onKeyDown, dragCancel]);
+
+  const closeDrawer = useCallback(() => setDrawer(null), []);
+  const closeBoardDialog = useCallback(() => setBoardDialog(null), []);
+  const closeAccount = useCallback(() => setAccountOpen(false), []);
+
+  // --- Darstellung -----------------------------------------------------------------------
+
+  const selectedNode = activeSelection?.kind === "node" ? nodeById.get(activeSelection.nodeId) : undefined;
+  const selectedBoard = activeSelection ? boardById.get(activeSelection.boardId) : undefined;
+  const selectedTask = selectedNode ? taskByNode.get(selectedNode.id) : undefined;
+
+  const n = visibleBoards.length;
+  const scope =
+    mode === "einzeln"
+      ? (singleBoard?.title ?? "Kein Board")
+      : `${plural(n, "Board", "Boards")} ${mode === "ebenen" ? "übereinander" : "gestapelt"}`;
+  const heading = `${view === "mindmap" ? "Mindmap" : view === "board" ? "Board" : "Split-View"} · ${scope}`;
+  const subtitle =
+    view === "board"
+      ? "Karten ziehen, um Status oder Reihenfolge zu ändern – ein Klick öffnet die Details."
+      : view === "mindmap"
+        ? "Klick wählt einen Knoten, Doppelklick benennt ihn um, Tab fügt einen Unterknoten an."
+        : "Zieh einen Knoten in eine Spalte – der Task landet automatisch im Board seiner Mindmap.";
+  const linkedCount = mindTasks.filter((t) => t.nodeId !== null).length;
+  const boardTaskCount = mindTasks.length;
+
+  let ghostHint: string | null = null;
+  if (drag) {
+    const t = drag.target;
+    if (!t) ghostHint = drag.kind === "node" ? "In eine Spalte oder auf einen Knoten ziehen" : null;
+    else if (t.kind === "column") ghostHint = drag.kind === "node" ? `→ ${STATUS_META[t.status].label}` : null;
+    else {
+      const title =
+        t.sel.kind === "node" ? nodeById.get(t.sel.nodeId)?.title : boardById.get(t.sel.boardId)?.title;
+      if (drag.kind === "node") ghostHint = `↳ unter «${title ?? ""}» einhängen`;
+      else if (t.sel.kind === "root") ghostHint = `+ als Knoten in «${title ?? ""}» anlegen`;
+      else {
+        const other = taskByNode.get(t.sel.nodeId);
+        ghostHint =
+          other && other.id !== drag.taskId ? `«${title ?? ""}» ist schon verknüpft` : `↔ mit «${title ?? ""}» verknüpfen`;
+      }
+    }
+  }
+
+  const splitClass = `split${view === "mindmap" ? " only-mindmap" : view === "board" ? " only-board" : ""}`;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="topbar-left">
+          <div className="brand">
+            <div className="brand-logo">
+              <LogoIcon />
+            </div>
+            <span className="brand-name">Ideen-Board</span>
+          </div>
+          <button type="button" className="layer-summary" onClick={() => setView("boards")} title="Boards und Ebenen verwalten">
+            <span className="stack" aria-hidden="true">
+              {visibleBoards.slice(0, 5).map((b) => (
+                <span key={b.id} className="sqs" style={{ background: b.color }}>
+                  {b.letter}
+                </span>
+              ))}
+            </span>
+            {plural(n, "Ebene", "Ebenen")}
+            <ChevronDownIcon />
+          </button>
+          <nav className="nav" aria-label="Ansicht">
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                className={view === v.id ? "on" : undefined}
+                aria-current={view === v.id ? "page" : undefined}
+                onClick={() => setView(v.id)}
+              >
+                {v.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+        <div className="userbox">
+          <button type="button" className="user-chip" onClick={() => setAccountOpen(true)} title="Konto und Passwort">
+            <span className="avatar">{initials(user.displayName)}</span>
+            {user.displayName}
+            {user.role === "admin" && <span className="role-tag">Admin</span>}
+          </button>
+          <button type="button" className="linklike" onClick={logout}>
+            Abmelden
+          </button>
+        </div>
+      </header>
+
+      <main className="main">
+        {view === "boards" && (
+          <BoardsView
+            boards={boards}
+            nodes={state.nodes}
+            tasks={state.tasks}
+            hidden={hidden}
+            onToggleVisible={toggleHidden}
+            onOpenBoard={(id) => {
+              setMode("einzeln");
+              setSingleId(id);
+              setView("split");
+            }}
+            onEditBoard={(id) => setBoardDialog({ boardId: id })}
+            onNewBoard={() => setBoardDialog({ boardId: null })}
+            onOpenTask={openTask}
+            onShowMindmap={showBoardMindmap}
+            onShowStacked={() => {
+              setMode("gestapelt");
+              setView("split");
+            }}
+            onShowLayered={() => {
+              setMode("ebenen");
+              setView("split");
+            }}
+          />
+        )}
+
+        <div className="titlerow" hidden={view === "boards"}>
+          <div>
+            <h1>{heading}</h1>
+            <div className="mut sub">{subtitle}</div>
+          </div>
+          <div className="titlerow-actions">
+            <div className="seg-group" role="group" aria-label="Boards anzeigen">
+              {MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`seg${mode === m.id ? " on" : ""}`}
+                  aria-pressed={mode === m.id}
+                  onClick={() => setMode(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`btn${view === "split" ? " btn-soft" : ""}`}
+              aria-pressed={view === "split"}
+              onClick={() => setView(view === "split" ? "board" : "split")}
+            >
+              <SplitIcon />
+              {view === "split" ? "Split an" : "Split aus"}
+            </button>
+          </div>
+        </div>
+
+        <div className="layerbar" role="group" aria-label="Ebenen" hidden={view === "boards"}>
+          <span className="layerbar-label">
+            <LayersIcon size={16} />
+            Ebenen
+          </span>
+          {boards.length === 0 && <span className="mut">Noch keine Boards.</span>}
+          {boards.map((b) => {
+            const on = mode === "einzeln" ? singleBoard?.id === b.id : !hidden.has(b.id);
+            return (
+              <button
+                key={b.id}
+                type="button"
+                className="chip"
+                aria-pressed={on}
+                onClick={() => onChip(b.id)}
+                title={mode === "einzeln" ? `${b.title} anzeigen` : on ? `${b.title} ausblenden` : `${b.title} einblenden`}
+              >
+                <span className="sq" style={{ background: b.color }}>
+                  {b.letter}
+                </span>
+                {b.title}
+                {mode !== "einzeln" && (on ? <EyeIcon size={15} /> : <EyeOffIcon size={15} />)}
+              </button>
+            );
+          })}
+          <button type="button" className="chip add" onClick={() => setBoardDialog({ boardId: null })}>
+            <PlusIcon size={14} />
+            Board
+          </button>
+          <span className="layerbar-hint">
+            {mode === "einzeln" ? "Klick wählt das Board" : "Klick blendet eine Ebene ein oder aus"}
+          </span>
+        </div>
+
+        <div className={splitClass} hidden={view === "boards"}>
+          <section className="pane pane-mindmap" aria-label="Mindmap">
+            <div className="pane-head">
+              <div className="pane-title">
+                <h2>Mindmap</h2>
+                <span className="mut">
+                  {plural(mindNodes.length, "Knoten", "Knoten")} · {linkedCount} verknüpft
+                </span>
+              </div>
+              <div className="pane-tools">
+                <div className="seg-group small" role="group" aria-label="Darstellung der Mindmap">
+                  <button
+                    type="button"
+                    className={`seg${layout3d === "flat" ? " on" : ""}`}
+                    aria-pressed={layout3d === "flat"}
+                    onClick={() => setLayout3d("flat")}
+                  >
+                    Flach
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg${layout3d === "stack" ? " on" : ""}`}
+                    aria-pressed={layout3d === "stack"}
+                    onClick={() => setLayout3d("stack")}
+                  >
+                    <CubeIcon size={13} />
+                    3D-Stapel
+                  </button>
+                </div>
+                <button type="button" className="btn btn-sm" onClick={() => mindRef.current?.fitView()} title="Alle Ebenen einpassen">
+                  <TargetIcon size={14} />
+                  Zentrieren
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setView(view === "mindmap" ? "split" : "mindmap")}>
+                  <ExpandIcon size={14} />
+                  {view === "mindmap" ? "Split" : "Vollbild"}
+                </button>
+              </div>
+            </div>
+            <div className="stage" data-stage="">
+              <MindmapCanvas
+                boards={visibleBoards}
+                nodes={mindNodes}
+                tasks={mindTasks}
+                layout={layout3d}
+                highlightKey={highlightKey}
+                selectedKey={selectionKey(activeSelection)}
+                overlayRef={overlayRef}
+                onReady={onMindReady}
+                onHover={onMindHover}
+                onSelect={onMindSelect}
+                onDoubleClick={onMindDoubleClick}
+                onDragStart={onNodeDragStart}
+                onDragMove={dragMove}
+                onDragEnd={dragEnd}
+                onDragCancel={dragCancel}
+              />
+              <div className="node-toolbar" ref={overlayRef}>
+                {activeSelection && selectedBoard && (
+                  <NodeToolbar
+                    key={`${selectionKey(activeSelection)}:${toolbar.key}`}
+                    kind={activeSelection.kind === "root" ? "root" : "node"}
+                    title={selectedNode?.title ?? selectedBoard.title}
+                    hasTask={Boolean(selectedTask)}
+                    descendants={selectedNode ? descendantIds(state.nodes, selectedNode.id).size : 0}
+                    initialMode={toolbar.mode}
+                    onAddChild={(title) => createNode(selectedBoard.id, selectedNode?.id ?? null, title)}
+                    onRename={(title) => {
+                      if (selectedNode) renameNode(selectedNode.id, title);
+                    }}
+                    onDelete={() => {
+                      if (selectedNode) deleteNode(selectedNode.id);
+                    }}
+                    onMakeTask={() => {
+                      if (selectedNode) makeTask(selectedNode);
+                    }}
+                    onOpenTask={() => {
+                      if (selectedTask) openTask(selectedTask.id);
+                    }}
+                    onEditBoard={() => setBoardDialog({ boardId: selectedBoard.id })}
+                    onClose={() => setSelected(null)}
+                  />
+                )}
+              </div>
+              <div className="stage-hint">
+                {layout3d === "flat"
+                  ? "Ziehen verschiebt · Mausrad zoomt · Knoten in eine Spalte ziehen"
+                  : "Ziehen dreht · rechte Maustaste verschiebt · Mausrad zoomt"}
+              </div>
+            </div>
+          </section>
+
+          <section className="pane pane-board" aria-label="Board">
+            <div className="pane-head">
+              <div className="pane-title">
+                <h2>Board</h2>
+                <span className="mut">
+                  {plural(boardTaskCount, "Task", "Tasks")} · {MODES.find((m) => m.id === mode)?.label}
+                </span>
+              </div>
+              <div className="pane-tools">
+                <span className="mut" style={{ fontSize: 12 }}>
+                  Karte auf einen Knoten ziehen = verknüpfen
+                </span>
+              </div>
+            </div>
+            <div className="board-scroll">
+              <Kanban
+                boards={visibleBoards}
+                mode={mode}
+                tasks={state.tasks}
+                nodeTitles={nodeTitles}
+                highlightTaskId={highlightTaskId}
+                flashTaskId={flashTaskId}
+                drag={drag}
+                onHoverTask={setHoverTaskId}
+                onOpenTask={openTask}
+                onShowNode={showNode}
+                onCardPointerDown={onCardPointerDown}
+                onQuickAdd={onQuickAdd}
+              />
+            </div>
+          </section>
+        </div>
+      </main>
+
+      {drawer && drawerTask && (
+        <TaskDrawer
+          key={drawer.key}
+          task={drawerTask}
+          boards={boards}
+          nodes={state.nodes}
+          tasks={state.tasks}
+          onClose={closeDrawer}
+          onPatch={(patch) => patchTask(drawerTask.id, patch)}
+          onDelete={() => deleteTask(drawerTask.id)}
+          onShowInMindmap={(nodeId) => {
+            setDrawer(null);
+            showNode(nodeId);
+          }}
+          onShowInBoard={(taskId) => {
+            setDrawer(null);
+            showTask(taskId);
+          }}
+          onCreateNode={(parentId) => {
+            createNode(drawerTask.boardId, parentId, drawerTask.title, drawerTask.id);
+            toast(`Knoten «${drawerTask.title}» angelegt und verknüpft`, "ok");
+          }}
+        />
+      )}
+
+      {boardDialog && (boardDialog.boardId === null || dialogBoard) && (
+        <BoardDialog
+          key={boardDialog.boardId ?? "new"}
+          board={dialogBoard}
+          usedColors={boards.filter((b) => b.id !== boardDialog.boardId).map((b) => b.color)}
+          taskCount={dialogBoard ? state.tasks.filter((t) => t.boardId === dialogBoard.id).length : 0}
+          onClose={closeBoardDialog}
+          onSave={(values) => saveBoard(boardDialog.boardId, values)}
+          onDelete={() => {
+            if (boardDialog.boardId !== null) deleteBoard(boardDialog.boardId);
+          }}
+        />
+      )}
+
+      {accountOpen && <AccountDialog user={user} onClose={closeAccount} />}
+
+      {drag && (
+        <div className="ghost" ref={ghostRef} style={{ transform: ghostTransform(drag, drag.x0, drag.y0) }} aria-hidden="true">
+          {drag.kind === "node" ? (
+            <div className="ghost-node" style={{ borderColor: drag.color }}>
+              <span className="dot" style={{ background: drag.color }} />
+              {drag.title}
+              <small className="mut">{drag.hasTask ? "Task verschieben" : `→ neuer Task in ${drag.boardTitle}`}</small>
+            </div>
+          ) : (
+            <div className="cc ghost-card" style={{ width: drag.width }}>
+              <div className="ctr">
+                <span className="sqs" style={{ background: drag.color }}>
+                  {drag.letter}
+                </span>
+                <span className="card-title">{drag.title}</span>
+              </div>
+            </div>
+          )}
+          {ghostHint && (
+            <div>
+              <span className="ghost-hint">{ghostHint}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="toasts" role="status" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.tone}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
