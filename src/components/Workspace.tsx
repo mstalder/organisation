@@ -33,6 +33,7 @@ import {
   LayersIcon,
   LogoIcon,
   PlusIcon,
+  ShrinkIcon,
   SplitIcon,
   SplitRowsIcon,
   TargetIcon,
@@ -51,6 +52,7 @@ import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
 import SplitHandle, { SPLIT_DEFAULT, type SplitDir } from "./SplitHandle";
 import TaskDrawer, { type TaskPatchBody } from "./TaskDrawer";
 import { useAppData, type MutationResult } from "./useAppData";
+import { usePaneFullscreen } from "./usePaneFullscreen";
 
 // three.js nur im Browser laden – das hält das erste Bundle klein.
 const MindmapCanvas = dynamic(() => import("./mindmap/MindmapCanvas"), {
@@ -155,6 +157,20 @@ function ghostTransform(d: DragState, x: number, y: number) {
     : `translate3d(${Math.round(x + 14)}px, ${Math.round(y + 12)}px, 0)`;
 }
 
+function FullscreenButton({ on, onEnter, onExit }: { on: boolean; onEnter: () => void; onExit: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`btn btn-sm${on ? " btn-full-exit" : ""}`}
+      onClick={on ? onExit : onEnter}
+      title={on ? "Vollbild beenden (Esc)" : "Diesen Bereich im Vollbild zeigen"}
+    >
+      {on ? <ShrinkIcon size={14} /> : <ExpandIcon size={14} />}
+      {on ? "Vollbild beenden" : "Vollbild"}
+    </button>
+  );
+}
+
 function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -248,6 +264,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [boardDialog, setBoardDialog] = useState<{ boardId: number | null } | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [drag, setDragState] = useState<DragState | null>(null);
+  const full = usePaneFullscreen();
 
   const mindRef = useRef<MindmapHandle | null>(null);
   const splitRef = useRef<HTMLDivElement>(null);
@@ -607,6 +624,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (!node) return;
     expandTo(nodeId);
     reveal(node.boardId, "mindmap");
+    full.switchTo("mindmap");
     setSelected({ kind: "node", nodeId, boardId: node.boardId });
     openToolbar("menu");
     window.setTimeout(() => mindRef.current?.focusNode(nodeId), 90);
@@ -616,6 +634,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const task = taskById.get(taskId);
     if (!task) return;
     reveal(task.boardId, "board");
+    full.switchTo("board");
     flash(taskId);
     window.setTimeout(() => {
       document
@@ -961,7 +980,14 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       }
       return;
     }
-    if (drawer || boardDialog || accountOpen || view === "board" || view === "boards") return;
+    if (drawer || boardDialog || accountOpen) return;
+    // Esc schliesst das Vollbild (in der Mindmap erst, wenn kein Knoten mehr gewählt ist).
+    if (e.key === "Escape" && full.pane && !(full.pane === "mindmap" && activeSelection)) {
+      e.preventDefault();
+      full.exit();
+      return;
+    }
+    if (view === "board" || view === "boards" || full.pane === "board") return;
     const target = e.target instanceof Element ? e.target : null;
     if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
     if (e.key.toLowerCase() === "n") {
@@ -1226,7 +1252,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           style={{ "--split": splitSize } as CSSProperties}
           hidden={view === "boards"}
         >
-          <section className="pane pane-mindmap" aria-label="Mindmap">
+          <section className={`pane pane-mindmap${full.pane === "mindmap" ? " pane-full" : ""}`} aria-label="Mindmap">
             <div className="pane-head">
               <div className="pane-title">
                 <h2>Mindmap</h2>
@@ -1239,10 +1265,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                   <TargetIcon size={14} />
                   Zentrieren
                 </button>
-                <button type="button" className="btn btn-sm" onClick={() => setView(view === "mindmap" ? "split" : "mindmap")}>
-                  <ExpandIcon size={14} />
-                  {view === "mindmap" ? "Split" : "Vollbild"}
-                </button>
+                <FullscreenButton on={full.pane === "mindmap"} onEnter={() => full.enter("mindmap")} onExit={full.exit} />
               </div>
             </div>
             <div className="stage" data-stage="">
@@ -1315,7 +1338,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
             onChange={(value) => setSplitSizes({ ...splitSizes, [splitDir]: value })}
           />
 
-          <section className="pane pane-board" aria-label="Board">
+          <section className={`pane pane-board${full.pane === "board" ? " pane-full" : ""}`} aria-label="Board">
             <div className="pane-head">
               <div className="pane-title">
                 <h2>Board</h2>
@@ -1324,15 +1347,12 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 </span>
               </div>
               <div className="pane-tools">
-                {view === "split" && (
+                {view === "split" && full.pane !== "board" && (
                   <span className="mut" style={{ fontSize: 12 }}>
                     Karte auf einen Knoten ziehen = verknüpfen
                   </span>
                 )}
-                <button type="button" className="btn btn-sm" onClick={() => setView(view === "board" ? "split" : "board")}>
-                  <ExpandIcon size={14} />
-                  {view === "board" ? "Split" : "Vollbild"}
-                </button>
+                <FullscreenButton on={full.pane === "board"} onEnter={() => full.enter("board")} onExit={full.exit} />
               </div>
             </div>
             <div className="board-scroll">

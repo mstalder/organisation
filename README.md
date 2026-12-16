@@ -55,6 +55,9 @@ Damit die Anmeldung auch im iframe funktioniert, ist das Session-Cookie `ib_sid`
 `SameSite=None; Secure; Partitioned`. Im Portal meldet man sich deshalb einmal separat an.
 CSRF-Schutz übernimmt die Herkunftsprüfung in [src/lib/http.ts](src/lib/http.ts).
 
+Im Vollbild meldet das Ideen-Board dem Portal per `postMessage` (`{ type: "portal:fullscreen", active }`),
+dass es die Tab-Leiste aus- bzw. wieder einblenden soll ([src/components/usePaneFullscreen.ts](src/components/usePaneFullscreen.ts)).
+
 ## Lokal entwickeln
 
 ```bash
@@ -74,12 +77,16 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Split-View:** «Nebeneinander» oder «Untereinander» wählen; die aktive Variante nochmals klicken schaltet auf das Board allein.
   Die Trennlinie zwischen Mindmap und Board lässt sich mit der Maus verschieben (auch mit den Pfeiltasten, Doppelklick stellt zurück).
   Grösse und Richtung merkt sich der Browser. Unter 1100 px Breite liegen die Bereiche fest untereinander.
-  «Vollbild» oben im Mindmap- oder im Board-Bereich zeigt nur diesen Bereich, «Split» holt den Split-View zurück.
+- **Vollbild:** «Vollbild» oben im Mindmap- oder im Board-Bereich legt diesen Bereich über den ganzen Bildschirm
+  (gedacht fürs Handy). Wo der Browser es erlaubt (Desktop, Android, iPad), schaltet zusätzlich das echte
+  Browser-Vollbild ein; auf dem iPhone bleibt die Adressleiste. Im Portal blendet dieses dabei seine Tab-Leiste aus.
+  Beenden mit «Vollbild beenden» oder Esc.
 - **Boards:** Das Kürzel eines Boards hat bis 8 Zeichen (z. B. «WEB-2027») und wird in Grossbuchstaben gespeichert.
 - **Ebenen:** Die Chips über der Arbeitsfläche blenden Boards ein und aus.
   «Einzeln» zeigt ein Board, «Ebenen» führt alle sichtbaren Boards zusammen, «Gestapelt» zeigt eine Bahn pro Board.
 - **Mindmap:** Die Ebenen liegen flach untereinander. Mausrad bzw. zwei Finger zoomen,
   Ziehen auf freier Fläche verschiebt die Ansicht (drehen lässt sie sich nicht), Doppelklick auf freie Fläche zentriert.
+  Lange Titel brechen auf den Karten um (auch lange Wörter wie Links), es bleibt immer der ganze Text sichtbar.
 - **Updates:** Nach einem neuen Deployment lädt sich ein offener Tab selbst neu, sobald man in die App zurückkehrt
   (nicht während einer Eingabe). Wichtig fürs Handy, wo Tabs lange offen bleiben.
 - **Drag & Drop:**

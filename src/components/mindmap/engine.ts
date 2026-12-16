@@ -392,7 +392,15 @@ export class MindmapEngine {
       const signature = this.signature(board, nodes, taskByNode, taskCount.get(board.id) ?? 0);
       if (signature !== view.signature) {
         const count = taskCount.get(board.id) ?? 0;
-        const layout = layoutBoard(board, nodes, taskByNode, count, this.tex.preferredWidth, this.data.collapsed);
+        const layout = layoutBoard(
+          board,
+          nodes,
+          taskByNode,
+          count,
+          this.tex.preferredWidth,
+          this.data.collapsed,
+          this.tex.lineCount,
+        );
         this.buildView(view, layout);
         view.signature = signature;
       }

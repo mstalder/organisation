@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { STATUS_META, type Board, type Task } from "@/lib/types";
 import type { CardAction } from "./keys";
-import { ACTION_SIZE, actionsWidth, cardActions, type LayoutNode, type NodeKind } from "./layout";
+import { ACTION_SIZE, actionsWidth, cardActions, lineHeight, type LayoutNode, type NodeKind } from "./layout";
 
 // Erzeugt die Canvas-Texturen für Karten, Ebenen und Leuchteffekte. Texturen werden
 // über einen Schlüssel geteilt und per Referenzzählung freigegeben.
@@ -66,6 +66,46 @@ export class TextureFactory {
     return this.measure(STATUS_META[task.status].label, 500, 11) + 23;
   }
 
+  /** Schrift des Kartentitels je Kartenart. */
+  private titleFont(kind: NodeKind): [weight: number, size: number] {
+    return kind === "root" ? [700, 13] : kind === "branch" ? [600, 13] : [600, 12];
+  }
+
+  /** Platz für den Titel bei der Kartenbreite n.w – dieselben Masse wie beim Zeichnen in drawCard. */
+  private titleWidth(n: LayoutNode) {
+    if (n.kind === "root") return n.w - 16;
+    const actionsLeft = n.w - actionsWidth(n);
+    if (n.kind === "branch") return actionsLeft - 6 - (n.task ? 14 : 0) - 10;
+    return actionsLeft - 6 - (n.task ? this.pillWidth(n.task) + 6 : 0) - 10;
+  }
+
+  /** Titel einer Karte, auf die Kartenbreite umgebrochen: Es bleibt immer der ganze Text sichtbar. */
+  titleLines(n: LayoutNode) {
+    const [weight, size] = this.titleFont(n.kind);
+    return this.wrap(n.title, this.titleWidth(n), weight, size);
+  }
+
+  lineCount = (n: LayoutNode) => this.titleLines(n).length;
+
+  /** Zerlegt ein Wort, das allein breiter ist als die Zeile (z. B. ein Link), in Stücke, die passen. */
+  private breakWord(word: string, max: number, weight: number, size: number) {
+    if (this.measure(word, weight, size) <= max) return [word];
+    const parts: string[] = [];
+    let rest = Array.from(word);
+    while (rest.length > 0) {
+      let lo = 1;
+      let hi = rest.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (this.measure(rest.slice(0, mid).join(""), weight, size) <= max) lo = mid;
+        else hi = mid - 1;
+      }
+      parts.push(rest.slice(0, lo).join(""));
+      rest = rest.slice(lo);
+    }
+    return parts;
+  }
+
   private ellipsize(text: string, max: number, weight: number, size: number) {
     if (this.measure(text, weight, size) <= max) return text;
     let lo = 0;
@@ -78,8 +118,11 @@ export class TextureFactory {
     return text.slice(0, lo).trimEnd() + "…";
   }
 
-  private wrap(text: string, max: number, weight: number, size: number, maxLines: number) {
-    const words = text.split(/\s+/).filter(Boolean);
+  private wrap(text: string, max: number, weight: number, size: number, maxLines = Infinity) {
+    const words = text
+      .split(/\s+/)
+      .filter(Boolean)
+      .flatMap((word) => this.breakWord(word, max, weight, size));
     const lines: string[] = [];
     let line = "";
     for (const word of words) {
@@ -161,8 +204,8 @@ export class TextureFactory {
       ctx.fillStyle = "#0F0F14";
       ctx.font = this.font(700, 13);
       ctx.textAlign = "center";
-      const lines = this.wrap(n.title, w - 16, 700, 13, 2);
-      const lh = 16;
+      const lines = this.titleLines(n);
+      const lh = lineHeight(n.kind);
       const start = h / 2 - ((lines.length - 1) * lh) / 2;
       lines.forEach((line, i) => ctx.fillText(line, w / 2, start + i * lh + 0.5));
       return canvas;
@@ -183,7 +226,10 @@ export class TextureFactory {
       ctx.fillStyle = "#ECECF1";
       ctx.font = this.font(600, 13);
       ctx.textAlign = "center";
-      ctx.fillText(this.ellipsize(n.title, textRight - 10, 600, 13), (10 + textRight) / 2, h / 2 + 0.5);
+      const lines = this.titleLines(n);
+      const lh = lineHeight(n.kind);
+      const start = h / 2 - ((lines.length - 1) * lh) / 2;
+      lines.forEach((line, i) => ctx.fillText(line, (10 + textRight) / 2, start + i * lh + 0.5));
       if (n.task) {
         ctx.beginPath();
         ctx.arc(actionsLeft - 12, h / 2, 3.5, 0, Math.PI * 2);
@@ -201,7 +247,6 @@ export class TextureFactory {
     ctx.strokeStyle = "#2A2A38";
     ctx.stroke();
 
-    let right = actionsLeft - 6;
     if (n.task) {
       const meta = STATUS_META[n.task.status];
       ctx.font = this.font(500, 11);
@@ -219,16 +264,20 @@ export class TextureFactory {
       ctx.fillStyle = "#C4B5FD";
       ctx.textAlign = "left";
       ctx.fillText(meta.label, px + 17, h / 2 + 0.5);
-      right = px - 6;
     }
 
     const done = n.task?.status === "erledigt";
     ctx.font = this.font(600, 12);
     ctx.textAlign = "left";
     ctx.fillStyle = done ? "#A1A1B5" : "#ECECF1";
-    const title = this.ellipsize(n.title, right - 10, 600, 12);
-    ctx.fillText(title, 10, h / 2 + 0.5);
-    if (done) ctx.fillRect(10, h / 2, ctx.measureText(title).width, 1);
+    const lines = this.titleLines(n);
+    const lh = lineHeight(n.kind);
+    const start = h / 2 - ((lines.length - 1) * lh) / 2;
+    lines.forEach((line, i) => {
+      const y = start + i * lh;
+      ctx.fillText(line, 10, y + 0.5);
+      if (done) ctx.fillRect(10, y, ctx.measureText(line).width, 1);
+    });
     this.drawActions(ctx, n, hot);
     return canvas;
   }

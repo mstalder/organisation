@@ -52,8 +52,24 @@ const LEFT = 14;
 const GROUP_GAP = 8;
 const EMPTY_HINT_W = 230;
 
+/** Abstand zwischen zwei Karten derselben Spalte. */
+const GAP_Y = SLOT - LEAF_H;
+
 export function nodeHeight(kind: NodeKind) {
   return kind === "root" ? ROOT_H : kind === "branch" ? BRANCH_H : LEAF_H;
+}
+
+/** Zeilenhöhe des Titels je Kartenart (passend zur Schrift in textures.ts). */
+export function lineHeight(kind: NodeKind) {
+  return kind === "branch" ? 17 : 16;
+}
+
+/** Kartenhöhe für einen Titel mit so vielen Zeilen; mit einer Zeile (Wurzel: zwei) bleibt es die Grundhöhe. */
+export function cardHeight(kind: NodeKind, lines: number) {
+  const text = Math.max(1, lines) * lineHeight(kind);
+  if (kind === "root") return Math.max(ROOT_H, text + 20);
+  if (kind === "branch") return Math.max(BRANCH_H, text + 19);
+  return Math.max(LEAF_H, text + 24);
 }
 
 // --- Zeichen auf den Karten (Checkliste, «+», Zu-/Aufklappen), rechts aussen -------------
@@ -141,6 +157,8 @@ export function layoutBoard(
   preferredWidth: (n: LayoutNode) => number,
   /** Zugeklappte Knoten: Ihre Unterknoten werden nicht angezeigt. */
   collapsed: ReadonlySet<number> = new Set(),
+  /** Zeilen, die der Titel bei der Breite n.w braucht (lange Titel brechen um, statt abgeschnitten zu werden). */
+  lineCount: (n: LayoutNode) => number = () => 1,
 ): BoardLayout {
   const own = nodes.filter((n) => n.boardId === board.id);
   const ids = new Set(own.map((n) => n.id));
@@ -237,7 +255,15 @@ export function layoutBoard(
     xByDepth.set(d, xByDepth.get(d - 1)! + widthByDepth.get(d - 1)! + (d === 1 ? 42 : 36));
   }
 
-  // 3) Vertikale Position: Blätter belegen Zeilen, Eltern werden über ihren Kindern zentriert
+  // 3) Breite steht fest: Daraus folgen die Zeilen des Titels und damit die Höhe jeder Karte.
+  for (const n of result) {
+    n.x = xByDepth.get(n.depth)!;
+    n.w = widthByDepth.get(n.depth)!;
+    n.h = cardHeight(n.kind, lineCount(n));
+  }
+
+  // 4) Vertikale Position: Jeder Knoten belegt einen Streifen (mindestens eine Zeile, bei mehrzeiligen
+  //    Karten entsprechend mehr), Eltern werden über ihren Kindern zentriert.
   const byKey = new Map(result.map((n) => [n.key, n]));
   const kids = new Map<string, LayoutNode[]>();
   for (const n of result) {
@@ -246,33 +272,48 @@ export function layoutBoard(
     list.push(n);
     kids.set(n.parentKey, list);
   }
-  let cursor = TOP;
-  function place(n: LayoutNode): number {
-    n.x = xByDepth.get(n.depth)!;
-    n.w = widthByDepth.get(n.depth)!;
+  const gapAfter = (n: LayoutNode, i: number, count: number) => (n.depth === 0 && i < count - 1 ? GROUP_GAP : 0);
+  const extent = new Map<string, number>();
+  function measure(n: LayoutNode): number {
     const list = kids.get(n.key) ?? [];
-    let center: number;
-    if (list.length === 0) {
-      center = cursor + SLOT / 2;
-      cursor += SLOT;
-    } else {
+    let sum = 0;
+    list.forEach((child, i) => (sum += measure(child) + gapAfter(n, i, list.length)));
+    // Die Wurzel steht allein in ihrer Spalte und darf über ihre Äste hinausragen.
+    const own = n.kind === "root" ? 0 : Math.max(SLOT, n.h + GAP_Y);
+    const e = Math.max(own, sum);
+    extent.set(n.key, e);
+    return e;
+  }
+  function place(n: LayoutNode, top: number): number {
+    const ext = extent.get(n.key)!;
+    const list = kids.get(n.key) ?? [];
+    let center = top + ext / 2;
+    if (list.length > 0) {
+      const sum = list.reduce((acc, child, i) => acc + extent.get(child.key)! + gapAfter(n, i, list.length), 0);
+      let y = top + (ext - sum) / 2;
       const centers = list.map((child, i) => {
-        const c = place(child);
-        if (n.depth === 0 && i < list.length - 1) cursor += GROUP_GAP;
+        const c = place(child, y);
+        y += extent.get(child.key)! + gapAfter(n, i, list.length);
         return c;
       });
       center = (centers[0] + centers[centers.length - 1]) / 2;
+      // Eine hohe Karte bleibt in ihrem Streifen und ragt nicht in den des Nachbarn.
+      if (n.kind !== "root") {
+        center = Math.min(Math.max(center, top + (n.h + GAP_Y) / 2), top + ext - (n.h + GAP_Y) / 2);
+      }
     }
     n.y = center - n.h / 2;
     return center;
   }
 
   const empty = result.length === 1;
+  let cursor: number;
   if (empty) {
     root.y = TOP;
-    cursor = TOP + ROOT_H + 4;
+    cursor = TOP + root.h + 4;
   } else {
-    place(root);
+    cursor = TOP + measure(root);
+    place(root, TOP);
     root.y = Math.max(TOP - 4, root.y);
   }
 

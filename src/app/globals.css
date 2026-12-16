@@ -1817,6 +1817,40 @@ textarea.desc-editor {
   }
 }
 
+/* ---------- Vollbild für Mindmap oder Board ----------
+   Steht nach den Responsive-Regeln, damit es deren Höhen und das Ausblenden des anderen Bereichs übersteuert.
+   Drawer und Dialoge (z-index 40+) liegen weiterhin darüber. */
+
+html[data-pane-full],
+html[data-pane-full] body {
+  overflow: hidden;
+}
+.split > .pane.pane-full {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.pane-full .stage {
+  min-height: 0;
+}
+.pane-full .board-scroll {
+  overflow: auto;
+}
+.btn-full-exit {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text-2);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
