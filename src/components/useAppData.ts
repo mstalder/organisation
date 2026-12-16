@@ -67,19 +67,22 @@ export function useAppData(initial: AppState) {
     [refresh, toast],
   );
 
-  // Änderungen der anderen Person holen, sobald das Fenster wieder aktiv wird.
+  // Änderungen der anderen Person holen, sobald das Fenster wieder aktiv wird – und eine neue Version laden.
   useEffect(() => {
     let last = Date.now();
     const onVisible = () => {
       if (document.visibilityState !== "visible" || Date.now() - last < 3000) return;
       last = Date.now();
       void refresh();
+      void reloadIfOutdated(() => pending.current > 0 || isTyping());
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
+    window.addEventListener("pageshow", onVisible);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+      window.removeEventListener("pageshow", onVisible);
     };
   }, [refresh]);
 
@@ -87,4 +90,41 @@ export function useAppData(initial: AppState) {
   const setLocal = useCallback((fn: (s: AppState) => AppState) => setState(fn), []);
 
   return { state, mutate, refresh, toast, toasts, setLocal };
+}
+
+const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "";
+const RELOADED_FOR = "ib:reloadedFor";
+
+/**
+ * Läuft auf dem Server eine neuere Version, die Seite neu laden. Wichtig fürs Handy: Dort bleibt ein Tab oft
+ * tagelang offen und behielte sonst die alte Version (Vercel hält offene Tabs bei ihrem Deployment).
+ * Nicht mitten in einer Eingabe oder während etwas gespeichert wird – dann beim nächsten Mal.
+ */
+async function reloadIfOutdated(busy: () => boolean) {
+  if (!APP_VERSION) return;
+  let server: unknown;
+  try {
+    const res = await fetch("/api/version", { cache: "no-store" });
+    if (!res.ok) return;
+    server = ((await res.json()) as { version?: unknown }).version;
+  } catch {
+    return;
+  }
+  if (typeof server !== "string" || !server || server === APP_VERSION || busy()) return;
+  try {
+    // Höchstens einmal pro Version neu laden, damit es nie zu einer Endlosschleife kommt.
+    if (sessionStorage.getItem(RELOADED_FOR) === server) return;
+    sessionStorage.setItem(RELOADED_FOR, server);
+  } catch {
+    return;
+  }
+  window.location.reload();
+}
+
+function isTyping() {
+  const el = document.activeElement;
+  return (
+    el instanceof HTMLElement &&
+    (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")
+  );
 }

@@ -70,6 +70,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   «Einzeln» zeigt ein Board, «Ebenen» führt alle sichtbaren Boards zusammen, «Gestapelt» zeigt eine Bahn pro Board.
 - **Mindmap:** Die Ebenen liegen flach untereinander. Mausrad bzw. zwei Finger zoomen,
   Ziehen auf freier Fläche verschiebt die Ansicht (drehen lässt sie sich nicht), Doppelklick auf freie Fläche zentriert.
+- **Updates:** Nach einem neuen Deployment lädt sich ein offener Tab selbst neu, sobald man in die App zurückkehrt
+  (nicht während einer Eingabe). Wichtig fürs Handy, wo Tabs lange offen bleiben.
 - **Drag & Drop:**
   - Knoten → Spalte: Task anlegen, oder den verknüpften Task verschieben
   - Knoten → anderer Knoten derselben Mindmap: umhängen
