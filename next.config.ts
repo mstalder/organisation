@@ -1,7 +1,16 @@
 import type { NextConfig } from "next";
 
+// Seiten, die das Ideen-Board in einem iframe anzeigen dürfen: das Portal. Alle anderen
+// Einbettungen blockiert der Browser weiterhin (Schutz vor Clickjacking).
+// Weitere Adressen mit Leerzeichen getrennt in der Umgebungsvariable FRAME_ANCESTORS.
+const frameAncestors = [
+  "https://portal-psi-six-27.vercel.app",
+  "https://portal-marcelstalder-5140s-projects.vercel.app",
+  ...(process.env.FRAME_ANCESTORS ?? "").split(/\s+/).filter(Boolean),
+];
+
 const securityHeaders = [
-  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Content-Security-Policy", value: `frame-ancestors ${frameAncestors.join(" ")}` },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },

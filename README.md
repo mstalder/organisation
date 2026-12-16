@@ -45,6 +45,16 @@ Tipp: Die Region der Vercel Functions sollte zur Region der Neon-Datenbank passe
 einen Umweg. Zurzeit laufen beide in Frankfurt (`fra1` bzw. AWS eu-central-1).
 Neue Migrationen laufen nach dem Deploy beim ersten Datenbankzugriff automatisch.
 
+## Einbettung im Portal
+
+Das Ideen-Board darf im [Portal](https://github.com/mstalder/portal) per iframe angezeigt werden, sonst nirgends.
+Die erlaubten Adressen stehen in [next.config.ts](next.config.ts) (`frame-ancestors`); weitere lassen sich
+mit Leerzeichen getrennt in der Umgebungsvariable `FRAME_ANCESTORS` ergänzen.
+
+Damit die Anmeldung auch im iframe funktioniert, ist das Session-Cookie `ib_sid` in Produktion
+`SameSite=None; Secure; Partitioned`. Im Portal meldet man sich deshalb einmal separat an.
+CSRF-Schutz übernimmt die Herkunftsprüfung in [src/lib/http.ts](src/lib/http.ts).
+
 ## Lokal entwickeln
 
 ```bash

@@ -10,10 +10,18 @@ export class HttpError extends Error {
   }
 }
 
-/** Mutierende Anfragen müssen vom eigenen Origin kommen (zusätzlicher CSRF-Schutz zu SameSite=Lax). */
+/**
+ * Mutierende Anfragen müssen vom eigenen Origin kommen. Das ist der CSRF-Schutz, seit das
+ * Session-Cookie SameSite=None hat (nötig für die Einbettung im Portal). Dazu nimmt die API nur JSON an.
+ */
 function assertSameOrigin(req: Request) {
   const origin = req.headers.get("origin");
-  if (!origin) return;
+  if (!origin) {
+    // Ohne Origin-Header: Fetch-Metadaten prüfen, die alle aktuellen Browser mitschicken.
+    const site = req.headers.get("sec-fetch-site");
+    if (site && site !== "same-origin" && site !== "none") throw new HttpError(403, "Ungültige Herkunft der Anfrage");
+    return;
+  }
   const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
   let originHost: string;
   try {

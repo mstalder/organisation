@@ -7,7 +7,20 @@ import { LOGIN_HISTORY, type Role, type SessionUser } from "./types";
 // Sitzungen liegen in Postgres. Im Cookie steht ein zufälliges Token, in der Datenbank
 // nur dessen SHA-256-Hash. Abmelden und Passwortwechsel können Sitzungen sofort beenden.
 
-export const SESSION_COOKIE = "ib_session";
+export const SESSION_COOKIE = "ib_sid";
+// Früherer Name, als das Cookie noch SameSite=Lax war. Wird beim Login und Abmelden entfernt;
+// ein neuer Name verhindert, dass alte und neue Variante gleichzeitig im Browser liegen.
+const LEGACY_SESSION_COOKIE = "ib_session";
+
+// Das Ideen-Board läuft auch eingebettet im Portal, also in einem iframe einer fremden Domain.
+// Damit der Browser das Cookie dort mitschickt, braucht es SameSite=None; "Partitioned" (CHIPS)
+// lässt es auch bei blockierten Drittanbieter-Cookies zu (eigene Anmeldung je einbettender Seite).
+// CSRF-Schutz: siehe assertSameOrigin in http.ts. Lokal (http) geht SameSite=None nicht, dort bleibt Lax.
+const cookieAttributes =
+  process.env.NODE_ENV === "production"
+    ? { httpOnly: true, secure: true, sameSite: "none" as const, partitioned: true, path: "/" }
+    : { httpOnly: true, secure: false, sameSite: "lax" as const, path: "/" };
+
 const REMEMBER_MS = 30 * 24 * 60 * 60 * 1000;
 const SHORT_MS = 24 * 60 * 60 * 1000;
 const MAX_FAILED = 8;
@@ -101,12 +114,10 @@ async function startSession(userId: number, remember: boolean) {
   ]);
   const store = await cookies();
   store.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
+    ...cookieAttributes,
     ...(remember ? { maxAge: Math.floor(REMEMBER_MS / 1000) } : {}),
   });
+  if (store.has(LEGACY_SESSION_COOKIE)) store.delete({ name: LEGACY_SESSION_COOKIE, path: "/" });
 }
 
 /** Aktueller Benutzer aus dem Sitzungs-Cookie, oder null. */
@@ -126,9 +137,13 @@ export async function getSessionUser(): Promise<(SessionUser & { sessionId: stri
 
 export async function logout() {
   const store = await cookies();
-  const token = store.get(SESSION_COOKIE)?.value;
-  if (token) await query("DELETE FROM sessions WHERE id = $1", [hashToken(token)]);
-  store.delete(SESSION_COOKIE);
+  for (const name of [SESSION_COOKIE, LEGACY_SESSION_COOKIE]) {
+    const token = store.get(name)?.value;
+    if (token) await query("DELETE FROM sessions WHERE id = $1", [hashToken(token)]);
+  }
+  // Ein partitioniertes Cookie lässt sich nur mit denselben Attributen (inkl. Partitioned) löschen.
+  store.set(SESSION_COOKIE, "", { ...cookieAttributes, maxAge: 0 });
+  if (store.has(LEGACY_SESSION_COOKIE)) store.delete({ name: LEGACY_SESSION_COOKIE, path: "/" });
 }
 
 /** Prüft das aktuelle Passwort und setzt ein neues. Andere Sitzungen des Benutzers werden beendet. */
