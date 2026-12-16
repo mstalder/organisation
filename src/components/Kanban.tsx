@@ -2,8 +2,8 @@
 
 import { memo, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { STATUSES, STATUS_META, type Board, type Status, type Task } from "@/lib/types";
-import { formatDue, isOverdue } from "./client";
-import { CalendarIcon, CheckSquareIcon, LinkIcon, PlusIcon } from "./Icons";
+import { formatDue, initials, isOverdue } from "./client";
+import { CalendarIcon, CheckSquareIcon, LinkIcon, NotesIcon, PlusIcon } from "./Icons";
 import type { DragState } from "./dnd";
 
 export type BoardMode = "einzeln" | "ebenen" | "gestapelt";
@@ -13,6 +13,8 @@ interface Props {
   mode: BoardMode;
   tasks: Task[];
   nodeTitles: Map<number, string>;
+  /** Anzeigenamen nach Benutzer-ID (für die zuständige Person auf der Karte). */
+  userNames: Map<number, string>;
   highlightTaskId: number | null;
   flashTaskId: number | null;
   drag: DragState | null;
@@ -35,20 +37,23 @@ function Kanban(props: Props) {
   if (mode === "gestapelt") {
     return (
       <div>
-        {boards.map((board) => (
-          <section className="lane" key={board.id} aria-label={board.title}>
-            <div className="lane-head">
-              <span className="sq" style={{ background: board.color }}>
-                {board.letter}
-              </span>
-              {board.title}
-              <span className="mut" style={{ fontWeight: 500 }}>
-                {props.tasks.filter((t) => t.boardId === board.id).length} Tasks
-              </span>
-            </div>
-            <Columns {...props} boards={[board]} lane={board.id} />
-          </section>
-        ))}
+        {boards.map((board) => {
+          const count = props.tasks.filter((t) => t.boardId === board.id).length;
+          return (
+            <section className="lane" key={board.id} aria-label={board.title}>
+              <div className="lane-head">
+                <span className="sq" style={{ background: board.color }}>
+                  {board.letter}
+                </span>
+                {board.title}
+                <span className="mut" style={{ fontWeight: 500 }}>
+                  {count} {count === 1 ? "Task" : "Tasks"}
+                </span>
+              </div>
+              <Columns {...props} boards={[board]} lane={board.id} />
+            </section>
+          );
+        })}
       </div>
     );
   }
@@ -108,6 +113,7 @@ function Column(props: Props & { status: Status; list: Task[]; lane: number | nu
                 task={task}
                 board={boardById.get(task.boardId)}
                 nodeTitle={task.nodeId !== null ? props.nodeTitles.get(task.nodeId) : undefined}
+                assignee={task.assigneeId !== null ? props.userNames.get(task.assigneeId) : undefined}
                 linked={props.highlightTaskId === task.id}
                 flash={props.flashTaskId === task.id}
                 dragging={draggedTaskId === task.id}
@@ -166,6 +172,7 @@ interface CardProps {
   task: Task;
   board: Board | undefined;
   nodeTitle: string | undefined;
+  assignee: string | undefined;
   linked: boolean;
   flash: boolean;
   dragging: boolean;
@@ -175,14 +182,19 @@ interface CardProps {
   onPointerDown(e: ReactPointerEvent<HTMLElement>, task: Task): void;
 }
 
-const Card = memo(function Card({ task, board, nodeTitle, linked, flash, dragging, ...cb }: CardProps) {
+const Card = memo(function Card({ task, board, nodeTitle, assignee, linked, flash, dragging, ...cb }: CardProps) {
   const done = task.status === "erledigt";
   const checked = task.checklist.filter((c) => c.done).length;
+  const hasText = task.description.trim().length > 0;
   const classes = ["cc", linked && "linked", flash && "flash", dragging && "dragging", done && "done"].filter(Boolean).join(" ");
   return (
     <div
       className={classes}
       data-task-id={task.id}
+      onClick={(e) => {
+        // Ein Klick irgendwo auf die Karte öffnet die Details (Links und Knöpfe darin behalten ihre Funktion).
+        if (!(e.target as HTMLElement).closest("button, a")) cb.onOpenTask(task.id);
+      }}
       onPointerEnter={() => cb.onHoverTask(task.id)}
       onPointerLeave={() => cb.onHoverTask(null)}
       onPointerDown={(e) => cb.onPointerDown(e, task)}
@@ -197,7 +209,7 @@ const Card = memo(function Card({ task, board, nodeTitle, linked, flash, draggin
           {task.title}
         </button>
       </div>
-      {(task.nodeId !== null || task.dueDate || task.checklist.length > 0) && (
+      {(task.nodeId !== null || task.dueDate || task.checklist.length > 0 || hasText || assignee) && (
         <div className="meta">
           {task.nodeId !== null &&
             (linked ? (
@@ -225,6 +237,16 @@ const Card = memo(function Card({ task, board, nodeTitle, linked, flash, draggin
             <span className="chip-mini" title="Checkliste">
               <CheckSquareIcon />
               {checked}/{task.checklist.length}
+            </span>
+          )}
+          {hasText && (
+            <span className="chip-mini" role="img" aria-label="Mit Beschreibung" title="Mit Beschreibung">
+              <NotesIcon />
+            </span>
+          )}
+          {assignee && (
+            <span className="assignee" role="img" aria-label={`Zuständig: ${assignee}`} title={`Zuständig: ${assignee}`}>
+              {initials(assignee)}
             </span>
           )}
         </div>

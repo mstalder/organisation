@@ -14,14 +14,21 @@ Beim ersten Start werden zwei Konten angelegt:
 
 | Benutzer | Rolle |
 | -------- | ----- |
-| `admin`  | Admin: kann Passwörter anderer Konten zurücksetzen |
+| `admin`  | Admin: legt Benutzer an und setzt Passwörter zurück |
 | `nik`    | Benutzer |
 
 Die Start-Passwörter sind als scrypt-Hash in [src/lib/migrations.ts](src/lib/migrations.ts) hinterlegt.
 **Nach der ersten Anmeldung bitte ändern:** Klick auf den eigenen Namen oben rechts → «Passwort ändern».
 Neue Passwörter brauchen mindestens 8 Zeichen. Beim Wechsel werden andere angemeldete Geräte abgemeldet.
 
-Hat jemand sein Passwort vergessen, setzt der Admin es im selben Dialog unter «Benutzer» zurück.
+Admins verwalten die Konten im selben Dialog unter «Benutzer»:
+
+- **Neuer Benutzer:** Benutzername (2 bis 32 Zeichen: a–z, Ziffern, Punkt, Bindestrich, Unterstrich; wird klein geschrieben),
+  Anzeigename (optional), Start-Passwort (mindestens 8 Zeichen) und Rolle. Das Passwort gibt der Admin selbst weiter,
+  die App verschickt nichts. Die Person kann es nach dem ersten Login selbst ändern.
+- **Passwort zurücksetzen,** wenn jemand sein Passwort vergessen hat.
+- **Letzte Logins:** Jede Zeile zeigt den letzten Login. «Letzte Logins» klappt die letzten 10 Anmeldungen
+  mit Datum und Uhrzeit auf.
 
 ## Deployment (Vercel + Neon)
 
@@ -34,8 +41,9 @@ Hat jemand sein Passwort vergessen, setzt der Admin es im selben Dialog unter «
    Die Migrationen laufen im Code ([src/lib/migrations.ts](src/lib/migrations.ts)), versioniert in `schema_migrations`
    und durch einen Advisory-Lock gegen parallele Starts geschützt. Ein separater Migrationsschritt ist nicht nötig.
 
-Tipp: Die Vercel-Functions-Region (aktuell `iad1`) sollte zur Region der Neon-Datenbank passen,
-sonst kostet jede Abfrage einen Umweg über den Atlantik.
+Tipp: Die Region der Vercel Functions sollte zur Region der Neon-Datenbank passen, sonst kostet jede Abfrage
+einen Umweg. Zurzeit laufen beide in Frankfurt (`fra1` bzw. AWS eu-central-1).
+Neue Migrationen laufen nach dem Deploy beim ersten Datenbankzugriff automatisch.
 
 ## Lokal entwickeln
 
@@ -56,6 +64,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Split-View:** «Nebeneinander» oder «Untereinander» wählen; die aktive Variante nochmals klicken schaltet auf das Board allein.
   Die Trennlinie zwischen Mindmap und Board lässt sich mit der Maus verschieben (auch mit den Pfeiltasten, Doppelklick stellt zurück).
   Grösse und Richtung merkt sich der Browser. Unter 1100 px Breite liegen die Bereiche fest untereinander.
+  «Vollbild» oben im Mindmap- oder im Board-Bereich zeigt nur diesen Bereich, «Split» holt den Split-View zurück.
+- **Boards:** Das Kürzel eines Boards hat bis 8 Zeichen (z. B. «WEB-2027») und wird in Grossbuchstaben gespeichert.
 - **Ebenen:** Die Chips über der Arbeitsfläche blenden Boards ein und aus.
   «Einzeln» zeigt ein Board, «Ebenen» führt alle sichtbaren Boards zusammen, «Gestapelt» zeigt eine Bahn pro Board.
 - **3D:** «Flach» legt die Ebenen untereinander, «3D-Stapel» kippt sie zu einem Stapel.
@@ -74,6 +84,17 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   Knotenleiste) trägt den Knoten als Checklistenpunkt in diesen Task ein. Das Kästchen wird danach lila, abgehakt grün.
 - **Knoten löschen:** Hängen Tasks am Knoten oder an seinen Unterknoten, fragt die App, ob sie mitgelöscht werden sollen.
   Sonst bleiben sie ohne Verknüpfung im Board.
+- **Zu- und Aufklappen:** Knoten mit Unterknoten zeigen rechts ein «‹». Ein Klick blendet den ganzen Zweig aus,
+  der Knoten zeigt dann in Lila, wie viele Knoten verborgen sind. Ein Klick darauf klappt wieder auf.
+  Dasselbe geht mit «Zuklappen»/«Aufklappen» in der Knotenleiste. Der Zustand gilt pro Browser.
+  Ein neuer Unterknoten oder der Sprung aus dem Board zu einem verborgenen Knoten klappt den Zweig automatisch auf.
+- **Task-Details:** Ein Klick auf eine Karte öffnet die Details mit vollständigem Titel und Beschreibung.
+  Zeilen mit «- » werden zu Aufzählungen, «1. » zu nummerierten Listen, Links sind anklickbar.
+  Ein Klick auf den Text oder «Bearbeiten» öffnet den Editor. Er wächst mit dem Text und speichert beim Verlassen,
+  Esc oder Cmd+Enter beenden das Bearbeiten. Karten mit Beschreibung zeigen ein Notiz-Symbol.
+- **Zuständig:** Tasks aus der Mindmap («Als Task» oder Knoten ins Board ziehen) gehören der angemeldeten Person.
+  In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl stehen alle registrierten Benutzer.
+  Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Entf löschen, Esc Auswahl aufheben
 
 Alle Benutzer sehen dieselben Boards. Änderungen der anderen Person erscheinen,
@@ -90,7 +111,9 @@ src/
   components/
     Workspace.tsx            Ansichten, Ebenen, Drag & Drop, Dialoge
     Kanban.tsx               Board-Spalten und Karten
-    TaskDrawer.tsx           Task-Details mit Checkliste und Mindmap-Verknüpfung
+    TaskDrawer.tsx           Task-Details: Beschreibung, Zuständig, Checkliste, Mindmap-Verknüpfung
+    RichText.tsx             Beschreibung als Absätze, Listen und Links (als Text, nie als HTML)
+    AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
     mindmap/engine.ts        Three.js-Szene (Ebenen, Karten, Kanten, Picking, Kamera)
     mindmap/layout.ts        Baum-Layout einer Mindmap
     mindmap/textures.ts      Karten und Ebenen als Canvas-Texturen
@@ -107,4 +130,6 @@ src/
 - Passwörter liegen als scrypt-Hash vor. Sitzungen sind zufällige Tokens im httpOnly-Cookie, in der Datenbank steht nur ihr SHA-256.
 - Nach 8 Fehlversuchen ist ein Konto 10 Minuten gesperrt.
 - Schreibende Anfragen prüfen den Origin-Header und verlangen JSON.
-- Es gibt keine Registrierung. Neue Konten kommen nur über eine Migration dazu.
+- Es gibt keine offene Registrierung. Neue Konten legen nur Admins an.
+- Pro Konto speichert die App die Zeitpunkte der letzten 10 Logins, keine IP-Adressen oder Geräte.
+- Beschreibungen werden als Text dargestellt, nie als HTML. Links öffnen in einem neuen Tab mit `noopener`.

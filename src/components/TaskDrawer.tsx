@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { STATUSES, STATUS_META, type Board, type ChecklistItem, type MindNode, type Task } from "@/lib/types";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { STATUSES, STATUS_META, type Board, type ChecklistItem, type MindNode, type Task, type UserRef } from "@/lib/types";
 import { newId, relativeTime } from "./client";
-import { CloseIcon, LinkIcon, PlusIcon, TrashIcon } from "./Icons";
+import { CloseIcon, LinkIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
+import RichText from "./RichText";
 
 export interface TaskPatchBody {
   title?: string;
@@ -14,6 +15,7 @@ export interface TaskPatchBody {
   nodeId?: number | null;
   boardId?: number;
   position?: number;
+  assigneeId?: number | null;
 }
 
 interface Props {
@@ -21,6 +23,10 @@ interface Props {
   boards: Board[];
   nodes: MindNode[];
   tasks: Task[];
+  /** Alle registrierten Benutzer (Auswahl «Zuständig»). */
+  users: UserRef[];
+  /** Angemeldete Person, in der Auswahl mit «(du)» markiert. */
+  meId: number;
   onClose(): void;
   onPatch(patch: TaskPatchBody): void;
   onDelete(): void;
@@ -29,13 +35,50 @@ interface Props {
   onCreateNode(parentId: number | null): void;
 }
 
-export default function TaskDrawer({ task, boards, nodes, tasks, ...cb }: Props) {
+/** Lässt ein Textfeld mit dem Inhalt wachsen: der ganze Text ist sichtbar, ohne eigenen Scrollbalken. */
+function useAutoGrow(ref: RefObject<HTMLTextAreaElement | null>, value: string, active: boolean) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!active || !el) return;
+    const fit = () => {
+      // Kurz auf "auto" setzen, um die Inhaltshöhe zu messen; die Scrollposition der Ansicht bleibt dabei stehen.
+      const scroller = el.closest(".drawer");
+      const top = scroller?.scrollTop ?? 0;
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+      if (scroller) scroller.scrollTop = top;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [ref, value, active]);
+}
+
+export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ...cb }: Props) {
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description);
+  const [editingDesc, setEditingDesc] = useState(false);
   const [newItem, setNewItem] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const board = boards.find((b) => b.id === task.boardId);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const descRef = useRef<HTMLTextAreaElement>(null);
+  useAutoGrow(titleRef, title, true);
+  useAutoGrow(descRef, description, editingDesc);
 
+  // Bearbeiten beginnt: Fokus ins Textfeld, Cursor ans Ende, ohne dass die Ansicht springt.
+  useEffect(() => {
+    const el = descRef.current;
+    if (!editingDesc || !el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [editingDesc]);
+
+  const onDescriptionClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("a")) return; // Links öffnen sich normal
+    if (window.getSelection()?.toString()) return; // markierter Text (z. B. zum Kopieren) bleibt markiert
+    setEditingDesc(true);
+  };
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const path = useMemo(() => {
@@ -100,17 +143,81 @@ export default function TaskDrawer({ task, boards, nodes, tasks, ...cb }: Props)
           </button>
         </div>
 
-        <input
+        <textarea
+          ref={titleRef}
           className="title-input"
+          rows={1}
           value={title}
           maxLength={160}
           aria-label="Titel"
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => setTitle(e.target.value.replace(/\s*\n\s*/g, " "))}
           onBlur={saveTitle}
           onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
           }}
         />
+
+        <div className="field">
+          <div className="field-head">
+            <label className="label" htmlFor="task-desc">
+              Beschreibung
+            </label>
+            {!editingDesc && description.trim() && (
+              <button type="button" className="linklike field-action" onClick={() => setEditingDesc(true)}>
+                <PencilIcon size={13} />
+                Bearbeiten
+              </button>
+            )}
+          </div>
+          {editingDesc ? (
+            <>
+              <textarea
+                ref={descRef}
+                id="task-desc"
+                className="input desc-editor"
+                maxLength={5000}
+                placeholder="Worum geht es? Details, Gedanken, Links …"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                onBlur={() => {
+                  saveDescription();
+                  setEditingDesc(false);
+                }}
+                onKeyDown={(e) => {
+                  // Esc bzw. Cmd/Ctrl+Enter beenden nur das Bearbeiten, nicht die ganze Ansicht.
+                  if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              <div className="desc-hint">
+                <span>Wird automatisch gespeichert. Zeilen mit «- » werden zur Liste, Links sind anklickbar.</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => descRef.current?.blur()}
+                >
+                  Fertig
+                </button>
+              </div>
+            </>
+          ) : description.trim() ? (
+            <div className="desc-view" onClick={onDescriptionClick}>
+              <RichText text={description} />
+            </div>
+          ) : (
+            <button type="button" className="desc-empty" onClick={() => setEditingDesc(true)}>
+              <PlusIcon size={14} />
+              Beschreibung hinzufügen …
+            </button>
+          )}
+        </div>
 
         <div className="grid2">
           <div className="field">
@@ -145,6 +252,26 @@ export default function TaskDrawer({ task, boards, nodes, tasks, ...cb }: Props)
         </div>
 
         <div className="field">
+          <label className="label" htmlFor="task-assignee">
+            Zuständig
+          </label>
+          <select
+            id="task-assignee"
+            className="input"
+            value={task.assigneeId ?? ""}
+            onChange={(e) => cb.onPatch({ assigneeId: e.target.value ? Number(e.target.value) : null })}
+          >
+            <option value="">Nicht zugewiesen</option>
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.displayName}
+                {u.id === meId ? " (du)" : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
           <label className="label" htmlFor="task-board">
             Board
           </label>
@@ -160,22 +287,6 @@ export default function TaskDrawer({ task, boards, nodes, tasks, ...cb }: Props)
               </option>
             ))}
           </select>
-        </div>
-
-        <div className="field">
-          <label className="label" htmlFor="task-desc">
-            Beschreibung
-          </label>
-          <textarea
-            id="task-desc"
-            className="input"
-            rows={4}
-            maxLength={5000}
-            placeholder="Worum geht es?"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            onBlur={saveDescription}
-          />
         </div>
 
         <div className="field" style={{ gap: 10 }}>

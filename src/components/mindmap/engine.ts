@@ -18,7 +18,7 @@ export interface EngineCallbacks {
   onHover(sel: MindSelection | null): void;
   onSelect(sel: MindSelection | null): void;
   onDoubleClick(sel: MindSelection): void;
-  /** Klick auf ein Zeichen einer Karte («+» oder Checkliste). */
+  /** Klick auf ein Zeichen einer Karte («+», Checkliste oder Zu-/Aufklappen). */
   onCardAction(sel: MindSelection, action: CardAction): void;
   onDragStart(nodeId: number, x: number, y: number): void;
   onDragMove(x: number, y: number): void;
@@ -30,6 +30,8 @@ export interface EngineData {
   boards: Board[];
   nodes: MindNode[];
   tasks: Task[];
+  /** Zugeklappte Knoten (ihre Unterknoten sind ausgeblendet). */
+  collapsed: ReadonlySet<number>;
 }
 
 interface CardView {
@@ -127,7 +129,7 @@ export class MindmapEngine {
   private glows: Record<"highlight" | "selected" | "drop" | "pulse", Glow>;
   private pulseUntil = 0;
 
-  private data: EngineData = { boards: [], nodes: [], tasks: [] };
+  private data: EngineData = { boards: [], nodes: [], tasks: [], collapsed: new Set() };
   private layout: Layout3d = "flat";
   private fontsReady = false;
   private disposed = false;
@@ -443,7 +445,8 @@ export class MindmapEngine {
       const nodes = this.data.nodes.filter((n) => n.boardId === board.id);
       const signature = this.signature(board, nodes, taskByNode, taskCount.get(board.id) ?? 0);
       if (signature !== view.signature) {
-        const layout = layoutBoard(board, nodes, taskByNode, taskCount.get(board.id) ?? 0, this.tex.preferredWidth);
+        const count = taskCount.get(board.id) ?? 0;
+        const layout = layoutBoard(board, nodes, taskByNode, count, this.tex.preferredWidth, this.data.collapsed);
         this.buildView(view, layout);
         view.signature = signature;
       }
@@ -466,7 +469,8 @@ export class MindmapEngine {
       const t = taskByNode.get(n.id);
       // Titel und Checkliste des Tasks bestimmen das Checklisten-Zeichen seiner Unterknoten.
       const checklist = t ? t.checklist.map((c) => `${c.done ? "x" : "o"}${c.text}`).join("\u0001") : "";
-      parts.push(`${n.id}:${n.parentId}:${n.position}:${n.title}:${t ? `${t.status}:${t.title}:${checklist}` : ""}`);
+      const fold = this.data.collapsed.has(n.id) ? "z" : "";
+      parts.push(`${n.id}:${n.parentId}:${n.position}:${fold}:${n.title}:${t ? `${t.status}:${t.title}:${checklist}` : ""}`);
     }
     return parts.join("|");
   }

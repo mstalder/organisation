@@ -154,7 +154,7 @@ export default function BoardsView(props: Props) {
                       </th>
                       <td>
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                          <span className="sq" style={{ width: 18, height: 18, fontSize: 10, background: board?.color }}>
+                          <span className="sq" style={{ minWidth: 18, height: 18, fontSize: 10, background: board?.color }}>
                             {board?.letter}
                           </span>
                           {board?.title}

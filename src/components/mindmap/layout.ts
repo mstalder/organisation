@@ -19,6 +19,12 @@ export interface LayoutNode {
   parentTask: Task | null;
   /** Stand des Knotens in dieser Checkliste (null, wenn es keinen übergeordneten Task gibt). */
   check: ChecklistState | null;
+  /** Anzahl direkter Unterknoten (auch wenn zugeklappt). */
+  childCount: number;
+  /** Zugeklappt: Die Unterknoten sind ausgeblendet. */
+  folded: boolean;
+  /** Zugeklappt: So viele Knoten liegen darunter verborgen (alle Ebenen). */
+  hiddenCount: number;
   x: number;
   y: number;
   w: number;
@@ -50,40 +56,63 @@ export function nodeHeight(kind: NodeKind) {
   return kind === "root" ? ROOT_H : kind === "branch" ? BRANCH_H : LEAF_H;
 }
 
-// --- Zeichen auf den Karten («+» und Checkliste), rechts aussen ---------------------------
+// --- Zeichen auf den Karten (Checkliste, «+», Zu-/Aufklappen), rechts aussen -------------
 
 export const ACTION_SIZE = 20;
 const ACTION_GAP = 4;
 const ACTION_RIGHT = 7;
+/** Zusätzliche Breite je weitere Ziffer in der Zahl eines zugeklappten Knotens. */
+const DIGIT_W = 7;
+
+type ActionInfo = Pick<LayoutNode, "kind" | "check" | "childCount" | "folded" | "hiddenCount">;
 
 export interface ActionSpot {
   action: CardAction;
   /** Linke obere Ecke in Karten-Pixeln (y nach unten). */
   x: number;
   y: number;
+  /** Breite (Höhe ist immer ACTION_SIZE). Zugeklappt zeigt «fold» die Zahl verborgener Knoten. */
+  w: number;
+}
+
+function actionList(n: ActionInfo): CardAction[] {
+  if (n.kind === "root") return [];
+  const list: CardAction[] = n.check ? ["check", "add"] : ["add"];
+  if (n.childCount > 0) list.push("fold");
+  return list;
+}
+
+function actionWidth(n: ActionInfo, action: CardAction) {
+  return action === "fold" && n.folded ? ACTION_SIZE + Math.max(0, String(n.hiddenCount).length - 1) * DIGIT_W : ACTION_SIZE;
+}
+
+function actionsSpan(n: ActionInfo, actions: CardAction[]) {
+  return actions.reduce((sum, a) => sum + actionWidth(n, a), 0) + (actions.length - 1) * ACTION_GAP;
 }
 
 /** Wo die Zeichen einer Karte liegen – dieselben Werte fürs Zeichnen und fürs Anklicken. */
-export function cardActions(n: Pick<LayoutNode, "kind" | "w" | "h" | "check">): ActionSpot[] {
-  if (n.kind === "root") return [];
-  const actions: CardAction[] = n.check ? ["check", "add"] : ["add"];
+export function cardActions(n: ActionInfo & Pick<LayoutNode, "w" | "h">): ActionSpot[] {
+  const actions = actionList(n);
   const y = (n.h - ACTION_SIZE) / 2;
-  const left = n.w - ACTION_RIGHT - actions.length * ACTION_SIZE - (actions.length - 1) * ACTION_GAP;
-  return actions.map((action, i) => ({ action, x: left + i * (ACTION_SIZE + ACTION_GAP), y }));
+  let x = n.w - ACTION_RIGHT - actionsSpan(n, actions);
+  return actions.map((action) => {
+    const spot = { action, x, y, w: actionWidth(n, action) };
+    x += spot.w + ACTION_GAP;
+    return spot;
+  });
 }
 
 /** Platz, den die Zeichen einer Karte rechts brauchen (ohne den Rand der Karte). */
-export function actionsWidth(n: Pick<LayoutNode, "kind" | "check">) {
-  if (n.kind === "root") return 0;
-  const count = n.check ? 2 : 1;
-  return count * ACTION_SIZE + (count - 1) * ACTION_GAP + ACTION_RIGHT;
+export function actionsWidth(n: ActionInfo) {
+  const actions = actionList(n);
+  return actions.length === 0 ? 0 : actionsSpan(n, actions) + ACTION_RIGHT;
 }
 
 /** Welches Zeichen liegt an dieser Stelle der Karte? Etwas grosszügiger als das Zeichen selbst. */
 export function actionAt(n: LayoutNode, x: number, y: number): CardAction | null {
   const slop = ACTION_GAP / 2;
   for (const spot of cardActions(n)) {
-    if (x >= spot.x - slop && x <= spot.x + ACTION_SIZE + slop && y >= spot.y - slop && y <= spot.y + ACTION_SIZE + slop) {
+    if (x >= spot.x - slop && x <= spot.x + spot.w + slop && y >= spot.y - slop && y <= spot.y + ACTION_SIZE + slop) {
       return spot.action;
     }
   }
@@ -92,6 +121,12 @@ export function actionAt(n: LayoutNode, x: number, y: number): CardAction | null
 
 export function actionLabel(n: LayoutNode, action: CardAction): string {
   if (action === "add") return `Unterknoten unter «${n.title}» hinzufügen`;
+  if (action === "fold") {
+    if (!n.folded) return "Zuklappen: Unterknoten ausblenden";
+    return n.hiddenCount === 1
+      ? "Aufklappen: 1 verborgenen Unterknoten zeigen"
+      : `Aufklappen: ${n.hiddenCount} verborgene Unterknoten zeigen`;
+  }
   const parent = n.parentTask?.title ?? "";
   if (n.check === "done") return `In der Checkliste von «${parent}» abgehakt`;
   if (n.check === "open") return `Steht in der Checkliste von «${parent}»`;
@@ -104,6 +139,8 @@ export function layoutBoard(
   taskByNode: Map<number, Task>,
   taskCount: number,
   preferredWidth: (n: LayoutNode) => number,
+  /** Zugeklappte Knoten: Ihre Unterknoten werden nicht angezeigt. */
+  collapsed: ReadonlySet<number> = new Set(),
 ): BoardLayout {
   const own = nodes.filter((n) => n.boardId === board.id);
   const ids = new Set(own.map((n) => n.id));
@@ -127,6 +164,9 @@ export function layoutBoard(
     task: null,
     parentTask: null,
     check: null,
+    childCount: children.get(null)?.length ?? 0,
+    folded: false,
+    hiddenCount: 0,
     x: LEFT,
     y: 0,
     w: ROOT_W,
@@ -134,6 +174,19 @@ export function layoutBoard(
   };
   const result: LayoutNode[] = [root];
   const visited = new Set<number>();
+
+  /** Alle Knoten unter einem Knoten (für die Zahl auf zugeklappten Karten). */
+  function countBelow(id: number): number {
+    const seen = new Set<number>([id]);
+    const stack = [...(children.get(id) ?? [])];
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      if (seen.has(n.id)) continue;
+      seen.add(n.id);
+      stack.push(...(children.get(n.id) ?? []));
+    }
+    return seen.size - 1;
+  }
 
   // 1) Tiefe und Reihenfolge bestimmen (Zyklen und verwaiste Knoten abfangen).
   //    parentTask: der Task des nächsten Vorfahren, der einen hat (für das Checklisten-Zeichen).
@@ -143,6 +196,8 @@ export function layoutBoard(
       visited.add(n.id);
       const task = taskByNode.get(n.id) ?? null;
       const kind: NodeKind = depth === 1 ? "branch" : "leaf";
+      const childCount = children.get(n.id)?.length ?? 0;
+      const folded = childCount > 0 && collapsed.has(n.id);
       result.push({
         key: nodeKey(n.id),
         kind,
@@ -154,12 +209,15 @@ export function layoutBoard(
         task,
         parentTask,
         check: parentTask ? checklistState(parentTask, n.title) : null,
+        childCount,
+        folded,
+        hiddenCount: folded ? countBelow(n.id) : 0,
         x: 0,
         y: 0,
         w: 0,
         h: nodeHeight(kind),
       });
-      collect(n.id, nodeKey(n.id), depth + 1, task ?? parentTask);
+      if (!folded) collect(n.id, nodeKey(n.id), depth + 1, task ?? parentTask);
     }
   }
   collect(null, root.key, 1, null);

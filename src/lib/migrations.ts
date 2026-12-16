@@ -74,6 +74,26 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS tasks_board_idx ON tasks (board_id);
 `;
 
+// Verlauf der erfolgreichen Logins (pro Benutzer bleiben die letzten LOGIN_HISTORY, siehe auth.ts).
+// Der bisher letzte Login jedes Benutzers wird als erster Eintrag übernommen.
+const SCHEMA_V3 = `
+CREATE TABLE IF NOT EXISTS logins (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS logins_user_idx ON logins (user_id, created_at DESC);
+INSERT INTO logins (user_id, created_at)
+  SELECT u.id, u.last_login_at FROM users u
+   WHERE u.last_login_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM logins l WHERE l.user_id = u.id);
+`;
+
+// Zuständige Person eines Tasks. Bestehende Tasks bleiben ohne Zuständigen.
+const SCHEMA_V4 = `
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS assignee_id integer REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS tasks_assignee_idx ON tasks (assignee_id);
+`;
+
 // Start-Logins. Gespeichert werden nur scrypt-Hashes, keine Klartext-Passwörter.
 // Nach dem ersten Login das Passwort unter "Konto" ändern.
 const SEED_USERS = [
@@ -268,6 +288,8 @@ async function seed(client: PoolClient) {
 const MIGRATIONS: Migration[] = [
   { version: 1, name: "schema", up: async (client) => void (await client.query(SCHEMA_V1)) },
   { version: 2, name: "seed-users-and-demo", up: seed },
+  { version: 3, name: "login-history", up: async (client) => void (await client.query(SCHEMA_V3)) },
+  { version: 4, name: "task-assignee", up: async (client) => void (await client.query(SCHEMA_V4)) },
 ];
 
 const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));

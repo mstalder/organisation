@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { BOARD_COLORS, type Board } from "@/lib/types";
+import { BOARD_COLORS, BOARD_LETTER_MAX, type Board } from "@/lib/types";
 
 interface Props {
   board: Board | null;
@@ -34,7 +34,7 @@ export default function BoardDialog({ board, usedColors, onClose, onSave, onDele
     e.preventDefault();
     const t = title.trim();
     if (!t) return;
-    onSave({ title: t, letter: (shownLetter || t[0]).toUpperCase().slice(0, 2), color });
+    onSave({ title: t, letter: (shownLetter.trim() || t[0]).toUpperCase().slice(0, BOARD_LETTER_MAX), color });
   };
 
   return (
@@ -65,8 +65,9 @@ export default function BoardDialog({ board, usedColors, onClose, onSave, onDele
               <input
                 id="board-letter"
                 className="input"
-                maxLength={2}
+                maxLength={BOARD_LETTER_MAX}
                 value={shownLetter}
+                placeholder={`max. ${BOARD_LETTER_MAX} Zeichen`}
                 onChange={(e) => {
                   setLetterTouched(true);
                   setLetter(e.target.value.toUpperCase());

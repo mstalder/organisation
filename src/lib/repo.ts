@@ -1,6 +1,15 @@
 import { query, transaction } from "./db";
 import { HttpError } from "./http";
-import type { AppState, Board, ChecklistItem, MindNode, Status, Task } from "./types";
+import {
+  LOGIN_HISTORY,
+  type AppState,
+  type Board,
+  type ChecklistItem,
+  type MindNode,
+  type Status,
+  type Task,
+  type UserInfo,
+} from "./types";
 
 // Alle Leseabfragen liefern direkt JSON im Format der Client-Typen (eine Datenbank-Runde pro Abfrage).
 
@@ -14,7 +23,10 @@ const NODE_JSON = `json_build_object(
 const TASK_JSON = `json_build_object(
   'id', t.id, 'boardId', t.board_id, 'nodeId', t.node_id, 'title', t.title, 'description', t.description,
   'status', t.status, 'position', t.position, 'dueDate', t.due_date, 'checklist', t.checklist,
-  'updatedAt', t.updated_at, 'updatedBy', u.display_name)`;
+  'updatedAt', t.updated_at, 'updatedBy', u.display_name, 'assigneeId', t.assignee_id)`;
+
+/** Alle registrierten Benutzer, nur ID und Anzeigename (Auswahl «Zuständig»). */
+const USER_REF_JSON = `json_build_object('id', r.id, 'displayName', r.display_name)`;
 
 export async function loadState(): Promise<AppState> {
   const { rows } = await query<{ state: AppState }>(`
@@ -22,7 +34,8 @@ export async function loadState(): Promise<AppState> {
       'boards', coalesce((SELECT json_agg(${BOARD_JSON} ORDER BY b.position, b.id) FROM boards b), '[]'::json),
       'nodes', coalesce((SELECT json_agg(${NODE_JSON} ORDER BY n.position, n.id) FROM nodes n), '[]'::json),
       'tasks', coalesce((SELECT json_agg(${TASK_JSON} ORDER BY t.position, t.id)
-                           FROM tasks t LEFT JOIN users u ON u.id = t.updated_by), '[]'::json)
+                           FROM tasks t LEFT JOIN users u ON u.id = t.updated_by), '[]'::json),
+      'users', coalesce((SELECT json_agg(${USER_REF_JSON} ORDER BY lower(r.display_name), r.id) FROM users r), '[]'::json)
     ) AS state`);
   return rows[0].state;
 }
@@ -181,20 +194,31 @@ export async function createTask(
     position: number | null;
     description: string;
     dueDate: string | null;
+    assigneeId: number | null;
   },
   userId: number,
 ): Promise<Task> {
   const { rows } = await query<{ item: Task }>(
     `WITH t AS (
-       INSERT INTO tasks (board_id, node_id, title, description, status, position, due_date, updated_by)
+       INSERT INTO tasks (board_id, node_id, title, description, status, position, due_date, updated_by, assignee_id)
        SELECT $1::int, $2::int, $3::text, $4::text, $5::text,
               coalesce($6::float8, (SELECT max(position) FROM tasks WHERE status = $5::text) + 1024, 1024),
-              $7::date, $8::int
+              $7::date, $8::int, $9::int
         WHERE $2::int IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2::int AND board_id = $1::int)
        RETURNING *
      )
      SELECT ${TASK_JSON} AS item FROM t LEFT JOIN users u ON u.id = t.updated_by`,
-    [input.boardId, input.nodeId, input.title, input.description, input.status, input.position, input.dueDate, userId],
+    [
+      input.boardId,
+      input.nodeId,
+      input.title,
+      input.description,
+      input.status,
+      input.position,
+      input.dueDate,
+      userId,
+      input.assigneeId,
+    ],
   );
   if (!rows[0]) throw new HttpError(400, "Der Mindmap-Knoten gehört nicht zu diesem Board.");
   return rows[0].item;
@@ -209,6 +233,7 @@ export interface TaskPatch {
   checklist?: ChecklistItem[];
   nodeId?: number | null;
   boardId?: number;
+  assigneeId?: number | null;
 }
 
 export async function updateTask(id: number, patch: TaskPatch, userId: number): Promise<Task> {
@@ -225,6 +250,7 @@ export async function updateTask(id: number, patch: TaskPatch, userId: number): 
   if (patch.position !== undefined) add("position", patch.position, "::float8");
   if (patch.dueDate !== undefined) add("due_date", patch.dueDate, "::date");
   if (patch.checklist !== undefined) add("checklist", JSON.stringify(patch.checklist), "::jsonb");
+  if (patch.assigneeId !== undefined) add("assignee_id", patch.assigneeId, "::int");
 
   // Nur Parameter übergeben, die im SQL vorkommen (sonst kann Postgres ihren Typ nicht bestimmen).
   let boardParam: string | null = null;
@@ -268,20 +294,15 @@ export async function deleteTask(id: number): Promise<void> {
 
 // --- Benutzerverwaltung (Admin) ------------------------------------------------------------
 
-export interface UserInfo {
-  id: number;
-  username: string;
-  displayName: string;
-  role: string;
-  lastLoginAt: string | null;
-  passwordChangedAt: string | null;
-}
-
 export async function listUsers(): Promise<UserInfo[]> {
   const { rows } = await query<{ item: UserInfo }>(
-    `SELECT json_build_object('id', id, 'username', username, 'displayName', display_name, 'role', role,
-              'lastLoginAt', last_login_at, 'passwordChangedAt', password_changed_at) AS item
-       FROM users ORDER BY id`,
+    `SELECT json_build_object('id', u.id, 'username', u.username, 'displayName', u.display_name, 'role', u.role,
+              'lastLoginAt', u.last_login_at, 'passwordChangedAt', u.password_changed_at,
+              'recentLogins', coalesce((SELECT json_agg(l.created_at ORDER BY l.created_at DESC)
+                                          FROM (SELECT created_at FROM logins WHERE user_id = u.id
+                                                 ORDER BY created_at DESC LIMIT $1) l), '[]'::json)) AS item
+       FROM users u ORDER BY u.id`,
+    [LOGIN_HISTORY],
   );
   return rows.map((r) => r.item);
 }

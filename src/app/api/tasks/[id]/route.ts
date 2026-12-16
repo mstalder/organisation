@@ -42,6 +42,7 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   if (has(body, "checklist")) patch.checklist = checklist(body.checklist);
   if (has(body, "nodeId")) patch.nodeId = nullableInteger(body.nodeId, "Mindmap-Knoten");
   if (has(body, "boardId")) patch.boardId = integer(body.boardId, "Board");
+  if (has(body, "assigneeId")) patch.assigneeId = nullableInteger(body.assigneeId, "Zuständig");
 
   const item = await updateTask(id, patch, user.id);
   return Response.json({ item, state: await loadState() });

@@ -1,5 +1,5 @@
 import { getSessionUser } from "./auth";
-import { isStatus, type Status } from "./types";
+import { BOARD_LETTER_MAX, isStatus, type Status } from "./types";
 
 export class HttpError extends Error {
   constructor(
@@ -132,8 +132,9 @@ export function hexColor(value: unknown): string {
   return value.toUpperCase();
 }
 
+/** Kürzel eines Boards: 1 bis 8 Zeichen, in Grossbuchstaben gespeichert. */
 export function letter(value: unknown): string {
-  const t = text(value, "Kürzel", { max: 2 });
+  const t = text(value, "Kürzel", { max: BOARD_LETTER_MAX });
   return t.toUpperCase();
 }
 

@@ -10,6 +10,9 @@ export const STATUS_META: Record<Status, { label: string; color: string }> = {
   erledigt: { label: "Erledigt", color: "#34D399" },
 };
 
+/** Höchstlänge des Board-Kürzels. */
+export const BOARD_LETTER_MAX = 8;
+
 export const BOARD_COLORS = [
   "#C084FC",
   "#22D3EE",
@@ -57,12 +60,21 @@ export interface Task {
   checklist: ChecklistItem[];
   updatedAt: string;
   updatedBy: string | null;
+  /** Zuständige Person (users.id) oder null = nicht zugewiesen. */
+  assigneeId: number | null;
+}
+
+/** Registrierter Benutzer, wie ihn alle Angemeldeten sehen (für die Zuständigkeit). */
+export interface UserRef {
+  id: number;
+  displayName: string;
 }
 
 export interface AppState {
   boards: Board[];
   nodes: MindNode[];
   tasks: Task[];
+  users: UserRef[];
 }
 
 export type Role = "admin" | "user";
@@ -74,7 +86,25 @@ export interface SessionUser {
   role: Role;
 }
 
+/** Benutzer in der Admin-Verwaltung. */
+export interface UserInfo {
+  id: number;
+  username: string;
+  displayName: string;
+  role: Role;
+  lastLoginAt: string | null;
+  passwordChangedAt: string | null;
+  /** Zeitpunkte der letzten Logins, neuester zuerst (höchstens LOGIN_HISTORY). */
+  recentLogins: string[];
+}
+
 export const MIN_PASSWORD_LENGTH = 8;
+
+/** So viele Logins pro Benutzer bleiben im Verlauf (Admin-Ansicht «Letzte Logins»). */
+export const LOGIN_HISTORY = 10;
+
+/** Benutzername: 2–32 Zeichen, Kleinbuchstaben a–z, Ziffern, Punkt, Bindestrich, Unterstrich. */
+export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 
 export function isStatus(value: unknown): value is Status {
   return typeof value === "string" && (STATUSES as readonly string[]).includes(value);

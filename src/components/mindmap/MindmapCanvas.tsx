@@ -17,6 +17,8 @@ interface Props extends EngineCallbacks {
   boards: Board[];
   nodes: MindNode[];
   tasks: Task[];
+  /** Zugeklappte Knoten. */
+  collapsed: ReadonlySet<number>;
   layout: Layout3d;
   highlightKey: string | null;
   selectedKey: string | null;
@@ -57,9 +59,9 @@ export default function MindmapCanvas(props: Props) {
       return () => note.remove();
     }
     engineRef.current = engine;
-    const { boards, nodes, tasks, layout, highlightKey, selectedKey, overlayRef } = propsRef.current;
+    const { boards, nodes, tasks, collapsed, layout, highlightKey, selectedKey, overlayRef } = propsRef.current;
     engine.setLayout(layout);
-    engine.setData({ boards, nodes, tasks });
+    engine.setData({ boards, nodes, tasks, collapsed });
     engine.setHighlight(highlightKey);
     engine.setSelected(selectedKey);
     engine.setOverlay(overlayRef.current);
@@ -77,11 +79,11 @@ export default function MindmapCanvas(props: Props) {
     };
   }, []);
 
-  const { boards, nodes, tasks, layout, highlightKey, selectedKey } = props;
+  const { boards, nodes, tasks, collapsed, layout, highlightKey, selectedKey } = props;
 
   useEffect(() => {
-    engineRef.current?.setData({ boards, nodes, tasks });
-  }, [boards, nodes, tasks]);
+    engineRef.current?.setData({ boards, nodes, tasks, collapsed });
+  }, [boards, nodes, tasks, collapsed]);
 
   useEffect(() => {
     engineRef.current?.setLayout(layout);

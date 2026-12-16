@@ -144,7 +144,8 @@ export class TextureFactory {
   /** hot: Zeichen unter dem Mauszeiger, wird hervorgehoben. */
   card(n: LayoutNode, board: Board, hot: CardAction | null = null): TexRef {
     const status = n.task?.status ?? "-";
-    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.check ?? "-"}|${hot ?? "-"}|${n.title}|${this.family}`;
+    const fold = n.childCount === 0 ? "-" : n.folded ? `f${n.hiddenCount}` : "o";
+    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.check ?? "-"}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
     return this.acquire(key, () => this.drawCard(n, board, hot));
   }
 
@@ -232,13 +233,26 @@ export class TextureFactory {
     return canvas;
   }
 
-  /** «+» (Unterknoten) und Checklisten-Zeichen als runde Knöpfe rechts auf der Karte. */
+  /** Checklisten-Zeichen, «+» (Unterknoten) und Zu-/Aufklappen als runde Knöpfe rechts auf der Karte. */
   private drawActions(ctx: CanvasRenderingContext2D, n: LayoutNode, hot: CardAction | null) {
     const r = ACTION_SIZE / 2;
     for (const spot of cardActions(n)) {
-      const cx = spot.x + r;
+      const cx = spot.x + spot.w / 2;
       const cy = spot.y + r;
       const isHot = spot.action === hot;
+
+      // Zugeklappt: violette Pille mit der Zahl der verborgenen Knoten.
+      if (spot.action === "fold" && n.folded) {
+        roundRect(ctx, spot.x, spot.y, spot.w, ACTION_SIZE, r);
+        ctx.fillStyle = isHot ? "#8B5CF6" : "#7C3AED";
+        ctx.fill();
+        ctx.fillStyle = "#FFFFFF";
+        ctx.font = this.font(700, 11);
+        ctx.textAlign = "center";
+        ctx.fillText(String(n.hiddenCount), cx, cy + 0.5);
+        continue;
+      }
+
       let bg = "#272735";
       let fg = "#A1A1B5";
       if (spot.action === "check" && n.check === "open") {
@@ -268,6 +282,17 @@ export class TextureFactory {
         ctx.lineTo(cx + 4.5, cy);
         ctx.moveTo(cx, cy - 4.5);
         ctx.lineTo(cx, cy + 4.5);
+        ctx.stroke();
+        continue;
+      }
+
+      if (spot.action === "fold") {
+        // Aufgeklappt: «‹» – die Unterknoten rechts lassen sich zur Karte hin zuklappen.
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(cx + 1.8, cy - 4.2);
+        ctx.lineTo(cx - 2.4, cy);
+        ctx.lineTo(cx + 1.8, cy + 4.2);
         ctx.stroke();
         continue;
       }
@@ -314,24 +339,27 @@ export class TextureFactory {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      roundRect(ctx, 12, 12, 16, 16, 4);
+      // Kürzel (bis 8 Zeichen): ein Zeichen im Quadrat, längere Kürzel in einem breiteren Feld.
+      const badgeW = Math.max(16, Math.ceil(this.measure(board.letter, 700, 9)) + 6);
+      roundRect(ctx, 12, 12, badgeW, 16, 4);
       ctx.fillStyle = board.color;
       ctx.fill();
       ctx.fillStyle = "#0F0F14";
       ctx.font = this.font(700, 9);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(board.letter, 20, 20.5);
+      ctx.fillText(board.letter, 12 + badgeW / 2, 20.5);
 
+      const titleX = 12 + badgeW + 8;
       ctx.textAlign = "left";
       ctx.font = this.font(600, 12);
       ctx.fillStyle = "#C9C9D6";
-      const title = this.ellipsize(board.title, w - 140, 600, 12);
-      ctx.fillText(title, 36, 20.5);
+      const title = this.ellipsize(board.title, w - titleX - 104, 600, 12);
+      ctx.fillText(title, titleX, 20.5);
       const tw = ctx.measureText(title).width;
       ctx.font = this.font(500, 12);
       ctx.fillStyle = "#8A8AA0";
-      ctx.fillText(`· ${taskCount} ${taskCount === 1 ? "Task" : "Tasks"}`, 36 + tw + 6, 20.5);
+      ctx.fillText(`· ${taskCount} ${taskCount === 1 ? "Task" : "Tasks"}`, titleX + tw + 6, 20.5);
 
       if (empty) {
         ctx.font = this.font(500, 12);

@@ -8,8 +8,11 @@ export type MindSelection =
   | { kind: "node"; nodeId: number; boardId: number }
   | { kind: "root"; boardId: number };
 
-/** Zeichen auf einer Knotenkarte: «+» legt einen Unterknoten an, «check» trägt den Knoten in die Checkliste ein. */
-export type CardAction = "add" | "check";
+/**
+ * Zeichen auf einer Knotenkarte: «+» legt einen Unterknoten an, «check» trägt den Knoten in die Checkliste ein,
+ * «fold» klappt die Unterknoten zu bzw. wieder auf.
+ */
+export type CardAction = "add" | "check" | "fold";
 
 /** Steht der Knoten schon in der Checkliste des übergeordneten Tasks – und ist er abgehakt? */
 export type ChecklistState = "add" | "open" | "done";

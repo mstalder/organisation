@@ -83,6 +83,18 @@ export const ChevronDownIcon = (p: IconProps) => (
   </svg>
 );
 
+export const ChevronLeftIcon = (p: IconProps) => (
+  <svg {...base({ size: 14, ...p })}>
+    <path d="M15 6l-6 6 6 6" />
+  </svg>
+);
+
+export const ChevronRightIcon = (p: IconProps) => (
+  <svg {...base({ size: 14, ...p })}>
+    <path d="M9 6l6 6-6 6" />
+  </svg>
+);
+
 export const CloseIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M6 6l12 12M18 6L6 18" />
@@ -122,6 +134,13 @@ export const CheckSquareIcon = (p: IconProps) => (
   <svg {...base({ size: 12, ...p })}>
     <rect x="3" y="3" width="18" height="18" rx="3" />
     <path d="M8 12l3 3 5-6" />
+  </svg>
+);
+
+/** Textzeilen: der Task hat eine Beschreibung. */
+export const NotesIcon = (p: IconProps) => (
+  <svg {...base({ size: 12, ...p })}>
+    <path d="M4 6h16M4 12h16M4 18h10" />
   </svg>
 );
 

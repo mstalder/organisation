@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { query } from "./db";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "./password";
-import type { Role, SessionUser } from "./types";
+import { LOGIN_HISTORY, type Role, type SessionUser } from "./types";
 
 // Sitzungen liegen in Postgres. Im Cookie steht ein zufälliges Token, in der Datenbank
 // nur dessen SHA-256-Hash. Abmelden und Passwortwechsel können Sitzungen sofort beenden.
@@ -59,9 +59,36 @@ export async function login(usernameInput: string, password: string, remember: b
   }
 
   await query("UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1", [row.id]);
+  await recordLogin(row.id);
   await query("DELETE FROM sessions WHERE expires_at < now()");
   await startSession(row.id, remember);
   return { ok: true, user: toUser(row) };
+}
+
+/** Hält einen erfolgreichen Login im Verlauf fest und kürzt den Verlauf auf LOGIN_HISTORY Einträge. */
+async function recordLogin(userId: number) {
+  try {
+    await query("INSERT INTO logins (user_id) VALUES ($1)", [userId]);
+    await query(
+      `DELETE FROM logins WHERE id IN (
+         SELECT id FROM logins WHERE user_id = $1 ORDER BY created_at DESC, id DESC OFFSET $2)`,
+      [userId, LOGIN_HISTORY],
+    );
+  } catch (err) {
+    // Der Verlauf ist eine Zusatzinfo: ein Fehler hier soll den Login nicht verhindern.
+    console.error("[auth] Login-Verlauf", err);
+  }
+}
+
+/** Legt einen Benutzer an (nur für Admins). Doppelte Benutzernamen lehnt die Datenbank ab (23505). */
+export async function createUser(input: { username: string; displayName: string; role: Role; password: string }) {
+  const hash = await hashPassword(input.password);
+  await query("INSERT INTO users (username, display_name, role, password_hash) VALUES ($1, $2, $3, $4)", [
+    input.username,
+    input.displayName,
+    input.role,
+    hash,
+  ]);
 }
 
 async function startSession(userId: number, remember: boolean) {

@@ -1,7 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
-import { ArrowRightIcon, CheckSquareIcon, CloseIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
+import {
+  ArrowRightIcon,
+  CheckSquareIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  PencilIcon,
+  PlusIcon,
+  TrashIcon,
+} from "./Icons";
 import type { ChecklistState } from "./mindmap/keys";
 
 export type ToolbarMode = "menu" | "add" | "rename" | "delete";
@@ -11,6 +20,8 @@ interface Props {
   title: string;
   hasTask: boolean;
   descendants: number;
+  /** Zugeklappt: Die Unterknoten sind in der Mindmap ausgeblendet. */
+  folded: boolean;
   /** Titel der Tasks, die mit dem Knoten oder einem seiner Unterknoten verknüpft sind. */
   linkedTasks: string[];
   /** Übergeordneter Task, in dessen Checkliste sich der Knoten eintragen lässt (null: keiner). */
@@ -23,6 +34,7 @@ interface Props {
   onMakeTask(): void;
   onOpenTask(): void;
   onAddToChecklist(): void;
+  onToggleFold(): void;
   onEditBoard(): void;
   onClose(): void;
 }
@@ -192,6 +204,18 @@ export default function NodeToolbar(props: Props) {
                 >
                   <CheckSquareIcon size={14} />
                   {CHECKLIST_BUTTON[props.checklist.state].label}
+                </button>
+              )}
+              {props.descendants > 0 && (
+                <button
+                  type="button"
+                  className={`tb${props.folded ? " listed" : ""}`}
+                  onClick={props.onToggleFold}
+                  aria-pressed={props.folded}
+                  title={props.folded ? `${props.descendants} Unterknoten wieder zeigen` : "Unterknoten ausblenden"}
+                >
+                  {props.folded ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
+                  {props.folded ? `Aufklappen (${props.descendants})` : "Zuklappen"}
                 </button>
               )}
               <span className="tb-sep" />

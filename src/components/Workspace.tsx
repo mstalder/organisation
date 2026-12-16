@@ -144,6 +144,7 @@ function remapNode(s: AppState, from: number, to: number): AppState {
 function remapBoard(s: AppState, from: number, to: number): AppState {
   if (!s.boards.some((b) => b.id === from)) return s;
   return {
+    ...s,
     boards: s.boards.map((b) => (b.id === from ? { ...b, id: to } : b)),
     nodes: s.nodes.map((n) => (n.boardId === from ? { ...n, boardId: to } : n)),
     tasks: s.tasks.map((t) => (t.boardId === from ? { ...t, boardId: to } : t)),
@@ -174,7 +175,7 @@ function deletedNodeMessage(title: string, linked: Task[], withTasks: boolean) {
 }
 
 export default function Workspace({ user, initialState }: { user: SessionUser; initialState: AppState }) {
-  const { state, mutate, setLocal, toast, toasts } = useAppData(initialState);
+  const { state, mutate, refresh, setLocal, toast, toasts } = useAppData(initialState);
 
   // Ansicht, Ebenen und 3D-Darstellung merkt sich der Browser.
   const [storedView, setView] = useStored<View>("ib:view", '"split"');
@@ -217,6 +218,23 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const nodeById = useMemo(() => new Map(state.nodes.map((n) => [n.id, n])), [state.nodes]);
   const nodeTitles = useMemo(() => new Map(state.nodes.map((n) => [n.id, n.title])), [state.nodes]);
   const taskById = useMemo(() => new Map(state.tasks.map((t) => [t.id, t])), [state.tasks]);
+  const userNames = useMemo(() => new Map(state.users.map((u) => [u.id, u.displayName])), [state.users]);
+
+  // Zugeklappte Mindmap-Knoten (pro Browser gespeichert, wie die übrigen Ansichts-Einstellungen).
+  const [collapsedIds, setCollapsedIds] = useStored<number[]>("ib:collapsed", "[]");
+  const collapsed = useMemo(() => new Set(collapsedIds), [collapsedIds]);
+  /** Vorfahren eines Knotens, der nächste zuerst. */
+  const ancestorsOf = (nodeId: number) => {
+    const list: number[] = [];
+    let cur = nodeById.get(nodeId);
+    while (cur && cur.parentId !== null && !list.includes(cur.parentId)) {
+      list.push(cur.parentId);
+      cur = nodeById.get(cur.parentId);
+    }
+    return list;
+  };
+  /** Sichtbarer Stellvertreter: der oberste zugeklappte Vorfahre, sonst der Knoten selbst. */
+  const visibleNodeId = (nodeId: number) => ancestorsOf(nodeId).findLast((id) => collapsed.has(id)) ?? nodeId;
   const taskByNode = useMemo(() => {
     const map = new Map<number, Task>();
     for (const t of state.tasks) if (t.nodeId !== null) map.set(t.nodeId, t);
@@ -253,7 +271,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   // Verknüpfung sichtbar machen: Karte ↔ Knoten.
   const hoverTask = hoverTaskId !== null ? taskById.get(hoverTaskId) : undefined;
-  const highlightKey = hoverTask && hoverTask.nodeId !== null ? nodeKey(hoverTask.nodeId) : null;
+  const highlightKey = hoverTask && hoverTask.nodeId !== null ? nodeKey(visibleNodeId(hoverTask.nodeId)) : null;
   const focusNodeId =
     hoverMind?.kind === "node" ? hoverMind.nodeId : activeSelection?.kind === "node" ? activeSelection.nodeId : null;
   const highlightTaskId = focusNodeId !== null ? (taskByNode.get(focusNodeId)?.id ?? null) : null;
@@ -316,6 +334,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   const adoptNode = useStableCallback((from: number, to: number) => {
     setLocal((s) => remapNode(s, from, to));
+    if (collapsedIds.includes(from)) setCollapsedIds(collapsedIds.map((id) => (id === from ? to : id)));
     setSelected((sel) => (sel?.kind === "node" && sel.nodeId === from ? { ...sel, nodeId: to } : sel));
   });
 
@@ -327,7 +346,15 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   // --- Änderungen (optimistisch, Server-Antwort gleicht ab) -----------------------------
 
-  const createTask = (input: { boardId: number; nodeId: number | null; title: string; status: Status; position: number }) => {
+  /** assigneeId: Tasks aus der Mindmap gehören der angemeldeten Person (im Task änderbar). */
+  const createTask = (input: {
+    boardId: number;
+    nodeId: number | null;
+    title: string;
+    status: Status;
+    position: number;
+    assigneeId: number | null;
+  }) => {
     const temp = nextTempId();
     const optimistic: Task = { id: temp, description: "", dueDate: null, checklist: [], ...input, ...stamp() };
     void mutate<Task>(
@@ -378,8 +405,31 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     toast(`Task «${title ?? ""}» gelöscht`);
   };
 
+  // --- Zu- und Aufklappen ------------------------------------------------------------------
+
+  const storeCollapsed = (ids: number[]) => setCollapsedIds([...new Set(ids)].filter((id) => nodeById.has(id)));
+
+  /** Klappt die Vorfahren auf (mit self auch den Knoten selbst), damit der Knoten bzw. seine Unterknoten sichtbar sind. */
+  const expandTo = (nodeId: number, self = false) => {
+    const open = new Set(ancestorsOf(nodeId));
+    if (self) open.add(nodeId);
+    if (collapsedIds.some((id) => open.has(id))) storeCollapsed(collapsedIds.filter((id) => !open.has(id)));
+  };
+
+  const toggleFold = (nodeId: number) => {
+    if (collapsed.has(nodeId)) {
+      storeCollapsed(collapsedIds.filter((id) => id !== nodeId));
+      return;
+    }
+    if (!state.nodes.some((n) => n.parentId === nodeId)) return;
+    storeCollapsed([...collapsedIds, nodeId]);
+    // Eine Auswahl im zugeklappten Ast geht auf den zugeklappten Knoten über.
+    setSelected((sel) => (sel?.kind === "node" && ancestorsOf(sel.nodeId).includes(nodeId) ? { ...sel, nodeId } : sel));
+  };
+
   /** Knoten anlegen; optional gleich einen Task damit verknüpfen. */
   const createNode = (boardId: number, parentId: number | null, title: string, linkTaskId?: number) => {
+    if (parentId !== null) expandTo(parentId, true);
     const temp = nextTempId();
     const node: MindNode = { id: temp, boardId, parentId, title, position: nextSiblingPosition(state.nodes, boardId, parentId) };
     void mutate<MindNode>(
@@ -424,6 +474,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   };
 
   const moveNode = (id: number, parentId: number | null) => {
+    if (parentId !== null) expandTo(parentId, true);
     void mutate(
       (s) => ({
         ...s,
@@ -498,6 +549,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       title: node.title,
       status: "ideen",
       position: positionAt(list, list.length),
+      assigneeId: user.id,
     });
     flash(id);
     toast(`Task «${node.title}» in Ideen angelegt`, "ok");
@@ -538,6 +590,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     setBoardDialog(null);
     void mutate(
       (s) => ({
+        ...s,
         boards: s.boards.filter((b) => b.id !== boardId),
         nodes: s.nodes.filter((n) => n.boardId !== boardId),
         tasks: s.tasks.filter((t) => t.boardId !== boardId),
@@ -556,6 +609,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const showNode = useStableCallback((nodeId: number) => {
     const node = nodeById.get(nodeId);
     if (!node) return;
+    expandTo(nodeId);
     reveal(node.boardId, "mindmap");
     setSelected({ kind: "node", nodeId, boardId: node.boardId });
     openToolbar("menu");
@@ -597,7 +651,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   const onQuickAdd = useStableCallback((boardId: number, status: Status, title: string) => {
     const list = columnList(status, mode === "gestapelt" ? boardId : null);
-    const id = createTask({ boardId, nodeId: null, title, status, position: positionAt(list, list.length) });
+    const id = createTask({ boardId, nodeId: null, title, status, position: positionAt(list, list.length), assigneeId: null });
     flash(id);
   });
 
@@ -688,7 +742,14 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       flash(existing.id);
       return;
     }
-    const id = createTask({ boardId: node.boardId, nodeId: node.id, title: node.title, status: target.status, position });
+    const id = createTask({
+      boardId: node.boardId,
+      nodeId: node.id,
+      title: node.title,
+      status: target.status,
+      position,
+      assigneeId: user.id,
+    });
     flash(id);
     toast(`Task «${node.title}» in ${label} angelegt`, "ok");
   };
@@ -870,6 +931,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (action === "add") {
       setSelected(sel);
       openToolbar("add");
+    } else if (sel.kind === "node" && action === "fold") {
+      toggleFold(sel.nodeId);
     } else if (sel.kind === "node") {
       addToParentChecklist(sel.nodeId);
     }
@@ -1210,6 +1273,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 boards={visibleBoards}
                 nodes={mindNodes}
                 tasks={mindTasks}
+                collapsed={collapsed}
                 layout={layout3d}
                 highlightKey={highlightKey}
                 selectedKey={selectionKey(activeSelection)}
@@ -1232,6 +1296,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     title={selectedNode?.title ?? selectedBoard.title}
                     hasTask={Boolean(selectedTask)}
                     descendants={selectedSubtree?.size ?? 0}
+                    folded={selectedNode ? collapsed.has(selectedNode.id) : false}
                     linkedTasks={selectedLinkedTitles}
                     checklist={selectedChecklist}
                     initialMode={toolbar.mode}
@@ -1250,6 +1315,9 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     }}
                     onAddToChecklist={() => {
                       if (selectedNode) addToParentChecklist(selectedNode.id);
+                    }}
+                    onToggleFold={() => {
+                      if (selectedNode) toggleFold(selectedNode.id);
                     }}
                     onEditBoard={() => setBoardDialog({ boardId: selectedBoard.id })}
                     onClose={() => setSelected(null)}
@@ -1280,9 +1348,15 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 </span>
               </div>
               <div className="pane-tools">
-                <span className="mut" style={{ fontSize: 12 }}>
-                  Karte auf einen Knoten ziehen = verknüpfen
-                </span>
+                {view === "split" && (
+                  <span className="mut" style={{ fontSize: 12 }}>
+                    Karte auf einen Knoten ziehen = verknüpfen
+                  </span>
+                )}
+                <button type="button" className="btn btn-sm" onClick={() => setView(view === "board" ? "split" : "board")}>
+                  <ExpandIcon size={14} />
+                  {view === "board" ? "Split" : "Vollbild"}
+                </button>
               </div>
             </div>
             <div className="board-scroll">
@@ -1291,6 +1365,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 mode={mode}
                 tasks={state.tasks}
                 nodeTitles={nodeTitles}
+                userNames={userNames}
                 highlightTaskId={highlightTaskId}
                 flashTaskId={flashTaskId}
                 drag={drag}
@@ -1312,6 +1387,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           boards={boards}
           nodes={state.nodes}
           tasks={state.tasks}
+          users={state.users}
+          meId={user.id}
           onClose={closeDrawer}
           onPatch={(patch) => patchTask(drawerTask.id, patch)}
           onDelete={() => deleteTask(drawerTask.id)}
@@ -1344,7 +1421,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
         />
       )}
 
-      {accountOpen && <AccountDialog user={user} onClose={closeAccount} />}
+      {accountOpen && <AccountDialog user={user} onClose={closeAccount} onUsersChanged={refresh} />}
 
       {drag && (
         <div className="ghost" ref={ghostRef} style={{ transform: ghostTransform(drag, drag.x0, drag.y0) }} aria-hidden="true">

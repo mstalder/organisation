@@ -81,6 +81,7 @@ body.is-dragging * {
 
 /* ---------- Grundbausteine ---------- */
 
+/* Board-Kürzel (bis 8 Zeichen): ein Zeichen bleibt ein Quadrat, längere Kürzel werden breiter. */
 .sq,
 .sqs {
   display: inline-flex;
@@ -89,16 +90,19 @@ body.is-dragging * {
   font-weight: 700;
   color: #0f0f14;
   flex: none;
+  white-space: nowrap;
 }
 .sq {
-  width: 22px;
+  min-width: 22px;
   height: 22px;
+  padding: 0 4px;
   border-radius: 6px;
   font-size: 12px;
 }
 .sqs {
-  width: 16px;
+  min-width: 16px;
   height: 16px;
+  padding: 0 3px;
   border-radius: 4px;
   font-size: 9px;
 }
@@ -427,6 +431,10 @@ select.input {
 .layer-summary .stack .sqs + .sqs {
   margin-left: -4px;
   box-shadow: 0 0 0 2px var(--bg-header);
+}
+/* Das nächste Kürzel überdeckt rechts 6px: dort Platz lassen, damit längere Kürzel lesbar bleiben. */
+.layer-summary .stack .sqs:not(:last-child) {
+  padding-right: 8px;
 }
 .nav {
   display: flex;
@@ -1092,6 +1100,20 @@ html[data-resizing="column"] * {
 .chip-mini.late {
   color: #fca5a5;
 }
+.assignee {
+  margin-left: auto;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+}
 .drop-placeholder {
   border: 2px dashed var(--accent-border);
   border-radius: 10px;
@@ -1205,7 +1227,7 @@ html[data-resizing="column"] * {
   top: 0;
   right: 0;
   bottom: 0;
-  width: min(520px, 100vw);
+  width: min(560px, 100vw);
   z-index: 41;
   background: var(--bg-panel);
   border-left: 1px solid var(--line-2);
@@ -1238,7 +1260,12 @@ html[data-resizing="column"] * {
   margin: -4px -6px;
   color: var(--text);
   font: 700 24px var(--font-inter), Inter, system-ui, sans-serif;
+  line-height: 1.25;
   letter-spacing: -0.01em;
+  display: block;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .title-input:hover {
   border-color: var(--line-2);
@@ -1252,6 +1279,103 @@ html[data-resizing="column"] * {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+/* Beschreibung: Lesemodus mit ganzem Text, Klick wechselt in ein mitwachsendes Textfeld. */
+.field-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.field-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.desc-view {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  cursor: text;
+  transition: border-color 0.15s;
+}
+.desc-view:hover {
+  border-color: var(--line-2);
+}
+.rich-text {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.rich-text p,
+.rich-text ul,
+.rich-text ol {
+  margin: 0 0 0.75em;
+}
+.rich-text > :last-child {
+  margin-bottom: 0;
+}
+.rich-text p,
+.rich-text li {
+  white-space: pre-wrap;
+}
+.rich-text ul,
+.rich-text ol {
+  padding-left: 1.4em;
+}
+.rich-text li + li {
+  margin-top: 0.25em;
+}
+.rich-text li::marker {
+  color: var(--accent-text);
+}
+.rich-text a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.rich-text a:hover {
+  color: var(--accent-text-2);
+}
+textarea.desc-editor {
+  min-height: 160px;
+  padding: 12px 14px;
+  font-size: 15px;
+  line-height: 1.65;
+  resize: none;
+  overflow: hidden;
+}
+.desc-hint {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.desc-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-2);
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.desc-empty:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-text-2);
 }
 .check-row {
   display: flex;
@@ -1429,6 +1553,33 @@ html[data-resizing="column"] * {
 .divider {
   height: 1px;
   background: var(--line);
+}
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.logins summary {
+  width: fit-content;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.logins summary:hover {
+  color: var(--accent-text-2);
+}
+.logins ol {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Boards-Übersicht ---------- */
