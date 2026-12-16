@@ -1,5 +1,5 @@
 import type { Board, MindNode, Task } from "@/lib/types";
-import { nodeKey, rootKey } from "./keys";
+import { checklistState, nodeKey, rootKey, type CardAction, type ChecklistState } from "./keys";
 
 // Baum-Layout einer Mindmap wie im Mockup: Wurzel links, Äste in der Mitte, Blätter rechts.
 // Koordinaten in "Pixeln" relativ zur linken oberen Ecke der Ebene (y nach unten).
@@ -15,6 +15,10 @@ export interface LayoutNode {
   depth: number;
   title: string;
   task: Task | null;
+  /** Task des nächsten darüberliegenden Knotens mit Task: In dessen Checkliste lässt sich der Knoten eintragen. */
+  parentTask: Task | null;
+  /** Stand des Knotens in dieser Checkliste (null, wenn es keinen übergeordneten Task gibt). */
+  check: ChecklistState | null;
   x: number;
   y: number;
   w: number;
@@ -46,12 +50,60 @@ export function nodeHeight(kind: NodeKind) {
   return kind === "root" ? ROOT_H : kind === "branch" ? BRANCH_H : LEAF_H;
 }
 
+// --- Zeichen auf den Karten («+» und Checkliste), rechts aussen ---------------------------
+
+export const ACTION_SIZE = 20;
+const ACTION_GAP = 4;
+const ACTION_RIGHT = 7;
+
+export interface ActionSpot {
+  action: CardAction;
+  /** Linke obere Ecke in Karten-Pixeln (y nach unten). */
+  x: number;
+  y: number;
+}
+
+/** Wo die Zeichen einer Karte liegen – dieselben Werte fürs Zeichnen und fürs Anklicken. */
+export function cardActions(n: Pick<LayoutNode, "kind" | "w" | "h" | "check">): ActionSpot[] {
+  if (n.kind === "root") return [];
+  const actions: CardAction[] = n.check ? ["check", "add"] : ["add"];
+  const y = (n.h - ACTION_SIZE) / 2;
+  const left = n.w - ACTION_RIGHT - actions.length * ACTION_SIZE - (actions.length - 1) * ACTION_GAP;
+  return actions.map((action, i) => ({ action, x: left + i * (ACTION_SIZE + ACTION_GAP), y }));
+}
+
+/** Platz, den die Zeichen einer Karte rechts brauchen (ohne den Rand der Karte). */
+export function actionsWidth(n: Pick<LayoutNode, "kind" | "check">) {
+  if (n.kind === "root") return 0;
+  const count = n.check ? 2 : 1;
+  return count * ACTION_SIZE + (count - 1) * ACTION_GAP + ACTION_RIGHT;
+}
+
+/** Welches Zeichen liegt an dieser Stelle der Karte? Etwas grosszügiger als das Zeichen selbst. */
+export function actionAt(n: LayoutNode, x: number, y: number): CardAction | null {
+  const slop = ACTION_GAP / 2;
+  for (const spot of cardActions(n)) {
+    if (x >= spot.x - slop && x <= spot.x + ACTION_SIZE + slop && y >= spot.y - slop && y <= spot.y + ACTION_SIZE + slop) {
+      return spot.action;
+    }
+  }
+  return null;
+}
+
+export function actionLabel(n: LayoutNode, action: CardAction): string {
+  if (action === "add") return `Unterknoten unter «${n.title}» hinzufügen`;
+  const parent = n.parentTask?.title ?? "";
+  if (n.check === "done") return `In der Checkliste von «${parent}» abgehakt`;
+  if (n.check === "open") return `Steht in der Checkliste von «${parent}»`;
+  return `Als Checklistenpunkt in «${parent}» eintragen`;
+}
+
 export function layoutBoard(
   board: Board,
   nodes: MindNode[],
   taskByNode: Map<number, Task>,
   taskCount: number,
-  preferredWidth: (kind: NodeKind, title: string, task: Task | null) => number,
+  preferredWidth: (n: LayoutNode) => number,
 ): BoardLayout {
   const own = nodes.filter((n) => n.boardId === board.id);
   const ids = new Set(own.map((n) => n.id));
@@ -73,6 +125,8 @@ export function layoutBoard(
     depth: 0,
     title: board.title,
     task: null,
+    parentTask: null,
+    check: null,
     x: LEFT,
     y: 0,
     w: ROOT_W,
@@ -81,8 +135,9 @@ export function layoutBoard(
   const result: LayoutNode[] = [root];
   const visited = new Set<number>();
 
-  // 1) Tiefe und Reihenfolge bestimmen (Zyklen und verwaiste Knoten abfangen)
-  function collect(parentId: number | null, parentKey: string, depth: number) {
+  // 1) Tiefe und Reihenfolge bestimmen (Zyklen und verwaiste Knoten abfangen).
+  //    parentTask: der Task des nächsten Vorfahren, der einen hat (für das Checklisten-Zeichen).
+  function collect(parentId: number | null, parentKey: string, depth: number, parentTask: Task | null) {
     for (const n of children.get(parentId) ?? []) {
       if (visited.has(n.id)) continue;
       visited.add(n.id);
@@ -97,21 +152,23 @@ export function layoutBoard(
         depth,
         title: n.title,
         task,
+        parentTask,
+        check: parentTask ? checklistState(parentTask, n.title) : null,
         x: 0,
         y: 0,
         w: 0,
         h: nodeHeight(kind),
       });
-      collect(n.id, nodeKey(n.id), depth + 1);
+      collect(n.id, nodeKey(n.id), depth + 1, task ?? parentTask);
     }
   }
-  collect(null, root.key, 1);
+  collect(null, root.key, 1, null);
 
   // 2) Spaltenbreiten je Tiefe
   const widthByDepth = new Map<number, number>([[0, ROOT_W]]);
   for (const n of result) {
     if (n.depth === 0) continue;
-    const pref = preferredWidth(n.kind, n.title, n.task);
+    const pref = preferredWidth(n);
     const [min, max] = n.depth === 1 ? [104, 200] : [210, 300];
     const w = Math.min(max, Math.max(min, Math.ceil(pref)));
     widthByDepth.set(n.depth, Math.max(widthByDepth.get(n.depth) ?? 0, w));

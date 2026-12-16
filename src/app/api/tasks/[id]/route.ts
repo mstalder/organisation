@@ -25,7 +25,7 @@ function checklist(value: unknown): ChecklistItem[] {
     if (!item || typeof item.id !== "string" || item.id.length > 64 || typeof item.done !== "boolean") {
       throw new HttpError(400, "Checkliste ist ungültig");
     }
-    return { id: item.id, text: text(item.text, "Checklisten-Punkt", { max: 300 }), done: item.done };
+    return { id: item.id, text: text(item.text, "Checklistenpunkt", { max: 300 }), done: item.done };
   });
 }
 

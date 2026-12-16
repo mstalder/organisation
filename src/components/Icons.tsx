@@ -56,6 +56,13 @@ export const SplitIcon = (p: IconProps) => (
   </svg>
 );
 
+export const SplitRowsIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M3 12h18" />
+  </svg>
+);
+
 export const StackIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <rect x="3" y="4" width="18" height="6" rx="1.5" />

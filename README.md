@@ -53,6 +53,9 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 ## Bedienung
 
 - **Ansichten:** Boards (Übersicht), Board (nur Kanban), Mindmap (nur 3D), Split-View
+- **Split-View:** «Nebeneinander» oder «Untereinander» wählen; die aktive Variante nochmals klicken schaltet auf das Board allein.
+  Die Trennlinie zwischen Mindmap und Board lässt sich mit der Maus verschieben (auch mit den Pfeiltasten, Doppelklick stellt zurück).
+  Grösse und Richtung merkt sich der Browser. Unter 1100 px Breite liegen die Bereiche fest untereinander.
 - **Ebenen:** Die Chips über der Arbeitsfläche blenden Boards ein und aus.
   «Einzeln» zeigt ein Board, «Ebenen» führt alle sichtbaren Boards zusammen, «Gestapelt» zeigt eine Bahn pro Board.
 - **3D:** «Flach» legt die Ebenen untereinander, «3D-Stapel» kippt sie zu einem Stapel.
@@ -63,8 +66,12 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   - Karte → Spalte: Status oder Reihenfolge ändern; in «Gestapelt» auch das Board wechseln
   - Karte → Knoten: verknüpfen
   - Karte → Wurzel einer Mindmap: neuen Knoten anlegen und verknüpfen
-- **Neuer Knoten:** «+» unten links in der Mindmap oder Taste N – unter dem gewählten Knoten, ohne Auswahl direkt am Board.
+- **Neuer Knoten:** «+» auf einer Knotenkarte legt einen Unterknoten an. Das «+» unten links oder die Taste N legen ihn
+  unter dem gewählten Knoten an, ohne Auswahl direkt am Board.
   Cmd+T geht nicht, weil der Browser diesen Shortcut für neue Tabs reserviert.
+- **Umbenennen:** Ist der Knoten mit einem Task verknüpft, bekommt der Task denselben Namen.
+- **Checkliste:** Unterknoten eines Knotens mit Task zeigen ein Kästchen. Ein Klick darauf (oder «In Checkliste» in der
+  Knotenleiste) trägt den Knoten als Checklistenpunkt in diesen Task ein. Das Kästchen wird danach lila, abgehakt grün.
 - **Knoten löschen:** Hängen Tasks am Knoten oder an seinen Unterknoten, fragt die App, ob sie mitgelöscht werden sollen.
   Sonst bleiben sie ohne Verknüpfung im Board.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Entf löschen, Esc Auswahl aufheben

@@ -42,6 +42,7 @@ export default function MindmapCanvas(props: Props) {
         onHover: (s) => propsRef.current.onHover(s),
         onSelect: (s) => propsRef.current.onSelect(s),
         onDoubleClick: (s) => propsRef.current.onDoubleClick(s),
+        onCardAction: (s, action) => propsRef.current.onCardAction(s, action),
         onDragStart: (id, x, y) => propsRef.current.onDragStart(id, x, y),
         onDragMove: (x, y) => propsRef.current.onDragMove(x, y),
         onDragEnd: (x, y) => propsRef.current.onDragEnd(x, y),

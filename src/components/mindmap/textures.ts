@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { STATUS_META, type Board, type Task } from "@/lib/types";
-import type { LayoutNode, NodeKind } from "./layout";
+import type { CardAction } from "./keys";
+import { ACTION_SIZE, actionsWidth, cardActions, type LayoutNode, type NodeKind } from "./layout";
 
 // Erzeugt die Canvas-Texturen für Karten, Ebenen und Leuchteffekte. Texturen werden
 // über einen Schlüssel geteilt und per Referenzzählung freigegeben.
@@ -52,11 +53,11 @@ export class TextureFactory {
     return this.measureCtx.measureText(text).width;
   }
 
-  preferredWidth = (kind: NodeKind, title: string, task: Task | null) => {
-    if (kind === "branch") return this.measure(title, 600, 13) + 30 + (task ? 14 : 0);
-    if (kind === "leaf") {
-      const right = task ? this.pillWidth(task) + 12 : this.measure("ziehen ⇢", 500, 11) + 16;
-      return this.measure(title, 600, 12) + 22 + right;
+  preferredWidth = (n: LayoutNode) => {
+    const actions = actionsWidth(n) + 6;
+    if (n.kind === "branch") return this.measure(n.title, 600, 13) + 26 + (n.task ? 14 : 0) + actions;
+    if (n.kind === "leaf") {
+      return this.measure(n.title, 600, 12) + 22 + (n.task ? this.pillWidth(n.task) + 6 : 0) + actions;
     }
     return 136;
   };
@@ -140,13 +141,14 @@ export class TextureFactory {
 
   // --- Karten -----------------------------------------------------------------------
 
-  card(n: LayoutNode, board: Board): TexRef {
+  /** hot: Zeichen unter dem Mauszeiger, wird hervorgehoben. */
+  card(n: LayoutNode, board: Board, hot: CardAction | null = null): TexRef {
     const status = n.task?.status ?? "-";
-    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.title}|${this.family}`;
-    return this.acquire(key, () => this.drawCard(n, board));
+    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.check ?? "-"}|${hot ?? "-"}|${n.title}|${this.family}`;
+    return this.acquire(key, () => this.drawCard(n, board, hot));
   }
 
-  private drawCard(n: LayoutNode, board: Board) {
+  private drawCard(n: LayoutNode, board: Board, hot: CardAction | null) {
     const { w, h } = n;
     const [canvas, ctx] = this.canvas(w, h);
     ctx.textBaseline = "middle";
@@ -165,6 +167,9 @@ export class TextureFactory {
       return canvas;
     }
 
+    const spots = cardActions(n);
+    const actionsLeft = spots.length > 0 ? spots[0].x : w;
+
     if (n.kind === "branch") {
       roundRect(ctx, 1, 1, w - 2, h - 2, 9);
       ctx.fillStyle = "#1C1C26";
@@ -173,16 +178,18 @@ export class TextureFactory {
       ctx.strokeStyle = board.color;
       ctx.stroke();
       const dotSpace = n.task ? 14 : 0;
+      const textRight = actionsLeft - 6 - dotSpace;
       ctx.fillStyle = "#ECECF1";
       ctx.font = this.font(600, 13);
       ctx.textAlign = "center";
-      ctx.fillText(this.ellipsize(n.title, w - 20 - dotSpace, 600, 13), (w - dotSpace) / 2, h / 2 + 0.5);
+      ctx.fillText(this.ellipsize(n.title, textRight - 10, 600, 13), (10 + textRight) / 2, h / 2 + 0.5);
       if (n.task) {
         ctx.beginPath();
-        ctx.arc(w - 14, h / 2, 3.5, 0, Math.PI * 2);
+        ctx.arc(actionsLeft - 12, h / 2, 3.5, 0, Math.PI * 2);
         ctx.fillStyle = STATUS_META[n.task.status].color;
         ctx.fill();
       }
+      this.drawActions(ctx, n, hot);
       return canvas;
     }
 
@@ -193,14 +200,14 @@ export class TextureFactory {
     ctx.strokeStyle = "#2A2A38";
     ctx.stroke();
 
-    let right: number;
+    let right = actionsLeft - 6;
     if (n.task) {
       const meta = STATUS_META[n.task.status];
       ctx.font = this.font(500, 11);
       const labelW = ctx.measureText(meta.label).width;
       const pw = labelW + 23;
       const ph = 20;
-      const px = w - 6 - pw;
+      const px = actionsLeft - 6 - pw;
       roundRect(ctx, px, (h - ph) / 2, pw, ph, 5);
       ctx.fillStyle = "#2A2140";
       ctx.fill();
@@ -212,14 +219,6 @@ export class TextureFactory {
       ctx.textAlign = "left";
       ctx.fillText(meta.label, px + 17, h / 2 + 0.5);
       right = px - 6;
-    } else {
-      ctx.font = this.font(500, 11);
-      const hint = "ziehen ⇢";
-      const hintW = ctx.measureText(hint).width;
-      ctx.fillStyle = "#6E6E85";
-      ctx.textAlign = "right";
-      ctx.fillText(hint, w - 10, h / 2 + 0.5);
-      right = w - 10 - hintW - 8;
     }
 
     const done = n.task?.status === "erledigt";
@@ -229,7 +228,75 @@ export class TextureFactory {
     const title = this.ellipsize(n.title, right - 10, 600, 12);
     ctx.fillText(title, 10, h / 2 + 0.5);
     if (done) ctx.fillRect(10, h / 2, ctx.measureText(title).width, 1);
+    this.drawActions(ctx, n, hot);
     return canvas;
+  }
+
+  /** «+» (Unterknoten) und Checklisten-Zeichen als runde Knöpfe rechts auf der Karte. */
+  private drawActions(ctx: CanvasRenderingContext2D, n: LayoutNode, hot: CardAction | null) {
+    const r = ACTION_SIZE / 2;
+    for (const spot of cardActions(n)) {
+      const cx = spot.x + r;
+      const cy = spot.y + r;
+      const isHot = spot.action === hot;
+      let bg = "#272735";
+      let fg = "#A1A1B5";
+      if (spot.action === "check" && n.check === "open") {
+        bg = "#2A2140";
+        fg = "#C4B5FD";
+      } else if (spot.action === "check" && n.check === "done") {
+        bg = "#10291F";
+        fg = "#34D399";
+      }
+      if (isHot) {
+        bg = "#7C3AED";
+        fg = "#FFFFFF";
+      }
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.strokeStyle = fg;
+      ctx.fillStyle = fg;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      if (spot.action === "add") {
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(cx - 4.5, cy);
+        ctx.lineTo(cx + 4.5, cy);
+        ctx.moveTo(cx, cy - 4.5);
+        ctx.lineTo(cx, cy + 4.5);
+        ctx.stroke();
+        continue;
+      }
+
+      // Checkliste: Kästchen mit «+» (eintragen), leer (offen) oder gefüllt mit Haken (erledigt).
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, cx - 5, cy - 5, 10, 10, 2.5);
+      if (n.check === "done") {
+        ctx.fill();
+        ctx.strokeStyle = bg;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.moveTo(cx - 2.8, cy + 0.1);
+        ctx.lineTo(cx - 0.7, cy + 2.3);
+        ctx.lineTo(cx + 2.9, cy - 2.1);
+        ctx.stroke();
+      } else {
+        ctx.stroke();
+        if (n.check === "add") {
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(cx - 2.5, cy);
+          ctx.lineTo(cx + 2.5, cy);
+          ctx.moveTo(cx, cy - 2.5);
+          ctx.lineTo(cx, cy + 2.5);
+          ctx.stroke();
+        }
+      }
+    }
   }
 
   // --- Ebene (Platte) ------------------------------------------------------------------

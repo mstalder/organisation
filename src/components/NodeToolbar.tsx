@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
-import { ArrowRightIcon, CloseIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
+import { ArrowRightIcon, CheckSquareIcon, CloseIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
+import type { ChecklistState } from "./mindmap/keys";
 
 export type ToolbarMode = "menu" | "add" | "rename" | "delete";
 
@@ -12,6 +13,8 @@ interface Props {
   descendants: number;
   /** Titel der Tasks, die mit dem Knoten oder einem seiner Unterknoten verknüpft sind. */
   linkedTasks: string[];
+  /** Übergeordneter Task, in dessen Checkliste sich der Knoten eintragen lässt (null: keiner). */
+  checklist: { taskTitle: string; state: ChecklistState } | null;
   initialMode: ToolbarMode;
   onAddChild(title: string): void;
   onRename(title: string): void;
@@ -19,6 +22,7 @@ interface Props {
   onDelete(withTasks: boolean): void;
   onMakeTask(): void;
   onOpenTask(): void;
+  onAddToChecklist(): void;
   onEditBoard(): void;
   onClose(): void;
 }
@@ -26,6 +30,12 @@ interface Props {
 function clip(text: string, max = 48) {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
+
+const CHECKLIST_BUTTON: Record<ChecklistState, { label: string; className: string; title: (task: string) => string }> = {
+  add: { label: "In Checkliste", className: "tb", title: (task) => `Als Checklistenpunkt in «${task}» eintragen` },
+  open: { label: "Auf Checkliste", className: "tb listed", title: (task) => `Steht in der Checkliste von «${task}»` },
+  done: { label: "Abgehakt", className: "tb done", title: (task) => `In der Checkliste von «${task}» abgehakt` },
+};
 
 /** «A» · «A» und «B» · «A», «B» und «C» · «A», «B» und 3 weitere */
 function titleList(titles: string[]) {
@@ -171,6 +181,17 @@ export default function NodeToolbar(props: Props) {
                 <button type="button" className="tb" onClick={props.onMakeTask} title="Als Task in «Ideen» anlegen">
                   <ArrowRightIcon size={14} />
                   Als Task
+                </button>
+              )}
+              {props.checklist && (
+                <button
+                  type="button"
+                  className={CHECKLIST_BUTTON[props.checklist.state].className}
+                  onClick={props.onAddToChecklist}
+                  title={CHECKLIST_BUTTON[props.checklist.state].title(clip(props.checklist.taskTitle))}
+                >
+                  <CheckSquareIcon size={14} />
+                  {CHECKLIST_BUTTON[props.checklist.state].label}
                 </button>
               )}
               <span className="tb-sep" />

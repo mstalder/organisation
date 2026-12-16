@@ -213,6 +213,13 @@ body.is-dragging * {
   padding: 5px 10px;
   font-size: 12px;
 }
+.seg-label {
+  align-self: center;
+  padding: 0 4px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
 
 .field {
   display: flex;
@@ -600,6 +607,106 @@ select.input {
 .split.only-board .pane-board {
   flex: 1 1 100%;
 }
+
+/* Trennlinie zum Verschieben (nur auf breiten Bildschirmen, schmal liegen die Bereiche fest untereinander).
+   --split ist der Anteil der Mindmap (0–1) und wird von SplitHandle gesetzt. */
+.split-handle {
+  display: none;
+}
+@media (width > 1100px) {
+  .split {
+    gap: 0;
+  }
+  .split.dir-column {
+    flex-direction: column;
+  }
+  .split > .pane-mindmap {
+    flex: 0 1 calc((100% - 16px) * var(--split, 0.46));
+    min-width: 240px;
+  }
+  .split > .pane-board {
+    flex: 1 1 0;
+    min-width: 280px;
+  }
+  .split.dir-column > .pane-mindmap,
+  .split.dir-column > .pane-board {
+    min-width: 0;
+    min-height: 140px;
+  }
+  .split.dir-column .stage {
+    min-height: 80px;
+  }
+  .split-handle {
+    display: block;
+    position: relative;
+    flex: 0 0 16px;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+  .split.dir-column .split-handle {
+    cursor: row-resize;
+  }
+  .split.only-mindmap .split-handle,
+  .split.only-board .split-handle {
+    display: none;
+  }
+  /* Linie, die beim Darüberfahren, Fokussieren und Ziehen aufleuchtet */
+  .split-handle::before {
+    content: "";
+    position: absolute;
+    top: 12px;
+    bottom: 12px;
+    left: 7px;
+    width: 2px;
+    border-radius: 2px;
+    background: transparent;
+    transition: background 0.12s ease;
+  }
+  .split.dir-column .split-handle::before {
+    top: 7px;
+    bottom: auto;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    height: 2px;
+  }
+  /* Griff in der Mitte */
+  .split-handle::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 4px;
+    height: 36px;
+    transform: translate(-50%, -50%);
+    border-radius: 4px;
+    background: var(--line-2);
+    transition: background 0.12s ease;
+  }
+  .split.dir-column .split-handle::after {
+    width: 36px;
+    height: 4px;
+  }
+  .split-handle:hover::before,
+  .split-handle:hover::after,
+  .split-handle:focus-visible::before,
+  .split-handle:focus-visible::after,
+  html[data-resizing] .split-handle::before,
+  html[data-resizing] .split-handle::after {
+    background: var(--accent);
+  }
+}
+html[data-resizing],
+html[data-resizing] * {
+  user-select: none;
+}
+html[data-resizing="row"] * {
+  cursor: col-resize !important;
+}
+html[data-resizing="column"] * {
+  cursor: row-resize !important;
+}
 .pane-head {
   display: flex;
   justify-content: space-between;
@@ -729,6 +836,12 @@ select.input {
 }
 .node-toolbar button.tb.danger {
   color: #fca5a5;
+}
+.node-toolbar button.tb.listed {
+  color: #c4b5fd;
+}
+.node-toolbar button.tb.done {
+  color: #34d399;
 }
 .node-toolbar .tb-sep {
   width: 1px;

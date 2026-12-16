@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -22,7 +23,7 @@ import {
 import AccountDialog from "./AccountDialog";
 import BoardDialog from "./BoardDialog";
 import BoardsView from "./BoardsView";
-import { api, initials, useStored } from "./client";
+import { api, initials, newId, useStored } from "./client";
 import { positionAt, sameTarget, type DragState, type DropTarget } from "./dnd";
 import {
   ChevronDownIcon,
@@ -34,12 +35,22 @@ import {
   LogoIcon,
   PlusIcon,
   SplitIcon,
+  SplitRowsIcon,
   TargetIcon,
 } from "./Icons";
 import Kanban, { sortTasks, type BoardMode } from "./Kanban";
 import type { MindmapHandle } from "./mindmap/MindmapCanvas";
-import { nodeKey, selectionKey, type Layout3d, type MindSelection } from "./mindmap/keys";
+import {
+  checklistState,
+  findChecklistItem,
+  nodeKey,
+  selectionKey,
+  type CardAction,
+  type Layout3d,
+  type MindSelection,
+} from "./mindmap/keys";
 import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
+import SplitHandle, { SPLIT_DEFAULT, type SplitDir } from "./SplitHandle";
 import TaskDrawer, { type TaskPatchBody } from "./TaskDrawer";
 import { useAppData, type MutationResult } from "./useAppData";
 
@@ -59,6 +70,11 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "board", label: "Board" },
   { id: "mindmap", label: "Mindmap" },
   { id: "split", label: "Split-View" },
+];
+
+const SPLIT_DIRS: { id: SplitDir; label: string; title: string; Icon: typeof SplitIcon }[] = [
+  { id: "row", label: "Nebeneinander", title: "Mindmap und Board nebeneinander", Icon: SplitIcon },
+  { id: "column", label: "Untereinander", title: "Mindmap oben, Board darunter", Icon: SplitRowsIcon },
 ];
 
 const MODES: { id: BoardMode; label: string }[] = [
@@ -166,7 +182,16 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [storedLayout, setLayout3d] = useStored<Layout3d>("ib:layout3d", '"flat"');
   const [storedHidden, setHiddenIds] = useStored<number[]>("ib:hidden", "[]");
   const [singleId, setSingleId] = useStored<number | null>("ib:single", "null");
+  const [storedSplitDir, setSplitDir] = useStored<SplitDir>("ib:splitDir", '"row"');
+  const [storedSplitSizes, setSplitSizes] = useStored<Partial<Record<SplitDir, number>>>("ib:splitSize", "{}");
   const view: View = VIEWS.some((v) => v.id === storedView) ? storedView : "split";
+  const splitDir: SplitDir = storedSplitDir === "column" ? "column" : "row";
+  const splitSizes = storedSplitSizes && typeof storedSplitSizes === "object" ? storedSplitSizes : {};
+  const storedSplitSize = splitSizes[splitDir];
+  const splitSize =
+    typeof storedSplitSize === "number" && storedSplitSize >= 0.1 && storedSplitSize <= 0.9
+      ? storedSplitSize
+      : SPLIT_DEFAULT[splitDir];
   const mode: BoardMode = MODES.some((m) => m.id === storedMode) ? storedMode : "ebenen";
   const layout3d: Layout3d = storedLayout === "stack" ? "stack" : "flat";
 
@@ -211,6 +236,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [drag, setDragState] = useState<DragState | null>(null);
 
   const mindRef = useRef<MindmapHandle | null>(null);
+  const splitRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -385,9 +411,14 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     });
   };
 
+  /** Benennt einen Knoten um; ein verknüpfter Task bekommt denselben Namen (auch auf dem Server). */
   const renameNode = (id: number, title: string) => {
     void mutate(
-      (s) => ({ ...s, nodes: s.nodes.map((n) => (n.id === id ? { ...n, title } : n)) }),
+      (s) => ({
+        ...s,
+        nodes: s.nodes.map((n) => (n.id === id ? { ...n, title } : n)),
+        tasks: s.tasks.map((t) => (t.nodeId === id && t.title !== title ? { ...t, title, ...stamp() } : t)),
+      }),
       () => api<MutationResult<never>>("PATCH", `/api/nodes/${real(id)}`, { title }),
     );
   };
@@ -429,6 +460,34 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       () => api<MutationResult<never>>("DELETE", `/api/nodes/${real(id)}${withTasks ? "?tasks=delete" : ""}`),
     );
     toast(deletedNodeMessage(title, linked, withTasks));
+  };
+
+  /** Task des nächsten darüberliegenden Knotens mit Task – wie beim Checklisten-Zeichen der Mindmap. */
+  const parentTaskOf = (node: MindNode): Task | null => {
+    const seen = new Set([node.id]);
+    let id = node.parentId;
+    while (id !== null && !seen.has(id)) {
+      seen.add(id);
+      const task = taskByNode.get(id);
+      if (task) return task;
+      id = nodeById.get(id)?.parentId ?? null;
+    }
+    return null;
+  };
+
+  /** Trägt einen Unterknoten als Checklistenpunkt in den übergeordneten Task ein (nur einmal). */
+  const addToParentChecklist = (nodeId: number) => {
+    const node = nodeById.get(nodeId);
+    const parent = node ? parentTaskOf(node) : null;
+    if (!node || !parent) return;
+    flash(parent.id);
+    const existing = findChecklistItem(parent, node.title);
+    if (existing) {
+      toast(`«${node.title}» steht schon in der Checkliste von «${parent.title}»${existing.done ? " und ist abgehakt" : ""}.`);
+      return;
+    }
+    patchTask(parent.id, { checklist: [...parent.checklist, { id: newId(), text: node.title, done: false }] });
+    toast(`«${node.title}» ist jetzt ein Checklistenpunkt von «${parent.title}»`, "ok");
   };
 
   const makeTask = (node: MindNode) => {
@@ -804,6 +863,18 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     openToolbar(sel.kind === "root" ? "add" : "rename");
   });
 
+  // Zeichen auf einer Karte: «+» öffnet das Feld für einen Unterknoten, das Kästchen trägt den
+  // Knoten in die Checkliste des übergeordneten Tasks ein.
+  const onMindCardAction = useStableCallback((sel: MindSelection, action: CardAction) => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (action === "add") {
+      setSelected(sel);
+      openToolbar("add");
+    } else if (sel.kind === "node") {
+      addToParentChecklist(sel.nodeId);
+    }
+  });
+
   /**
    * Neuer Knoten («+» oder Taste N): unter dem gewählten Knoten bzw. der gewählten Wurzel.
    * Ohne Auswahl direkt am Board unter dem Mauszeiger, sonst am ersten sichtbaren Board.
@@ -886,6 +957,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           .filter((t) => t.nodeId !== null && (t.nodeId === selectedNode.id || selectedSubtree.has(t.nodeId)))
           .map((t) => t.title)
       : [];
+  const selectedParentTask = selectedNode ? parentTaskOf(selectedNode) : null;
+  const selectedChecklist =
+    selectedNode && selectedParentTask
+      ? { taskTitle: selectedParentTask.title, state: checklistState(selectedParentTask, selectedNode.title) }
+      : null;
   const addNodeTitle = selectedBoard
     ? `Neuer Knoten unter «${selectedNode?.title ?? selectedBoard.title}» (N)`
     : "Neuer Knoten (N)";
@@ -923,7 +999,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     }
   }
 
-  const splitClass = `split${view === "mindmap" ? " only-mindmap" : view === "board" ? " only-board" : ""}`;
+  const splitClass = `split dir-${splitDir}${view === "mindmap" ? " only-mindmap" : view === "board" ? " only-board" : ""}`;
 
   return (
     <div className="app">
@@ -1019,15 +1095,35 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className={`btn${view === "split" ? " btn-soft" : ""}`}
-              aria-pressed={view === "split"}
-              onClick={() => setView(view === "split" ? "board" : "split")}
-            >
-              <SplitIcon />
-              {view === "split" ? "Split an" : "Split aus"}
-            </button>
+            {/* Split-View nebeneinander oder untereinander; die aktive Variante nochmals klicken schaltet ihn aus. */}
+            <div className="seg-group" role="group" aria-label="Split-View">
+              <span className="seg-label" aria-hidden="true">
+                Split
+              </span>
+              {SPLIT_DIRS.map((d) => {
+                const on = view === "split" && splitDir === d.id;
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    className={`seg${on ? " on" : ""}`}
+                    aria-pressed={on}
+                    title={on ? "Split-View ausschalten (nur Board)" : d.title}
+                    onClick={() => {
+                      if (on) {
+                        setView("board");
+                        return;
+                      }
+                      setSplitDir(d.id);
+                      setView("split");
+                    }}
+                  >
+                    <d.Icon size={15} />
+                    {d.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -1065,7 +1161,12 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           </span>
         </div>
 
-        <div className={splitClass} hidden={view === "boards"}>
+        <div
+          ref={splitRef}
+          className={splitClass}
+          style={{ "--split": splitSize } as CSSProperties}
+          hidden={view === "boards"}
+        >
           <section className="pane pane-mindmap" aria-label="Mindmap">
             <div className="pane-head">
               <div className="pane-title">
@@ -1117,6 +1218,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 onHover={onMindHover}
                 onSelect={onMindSelect}
                 onDoubleClick={onMindDoubleClick}
+                onCardAction={onMindCardAction}
                 onDragStart={onNodeDragStart}
                 onDragMove={dragMove}
                 onDragEnd={dragEnd}
@@ -1131,6 +1233,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     hasTask={Boolean(selectedTask)}
                     descendants={selectedSubtree?.size ?? 0}
                     linkedTasks={selectedLinkedTitles}
+                    checklist={selectedChecklist}
                     initialMode={toolbar.mode}
                     onAddChild={(title) => createNode(selectedBoard.id, selectedNode?.id ?? null, title)}
                     onRename={(title) => {
@@ -1145,6 +1248,9 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     onOpenTask={() => {
                       if (selectedTask) openTask(selectedTask.id);
                     }}
+                    onAddToChecklist={() => {
+                      if (selectedNode) addToParentChecklist(selectedNode.id);
+                    }}
                     onEditBoard={() => setBoardDialog({ boardId: selectedBoard.id })}
                     onClose={() => setSelected(null)}
                   />
@@ -1157,6 +1263,13 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
               )}
             </div>
           </section>
+
+          <SplitHandle
+            dir={splitDir}
+            value={splitSize}
+            containerRef={splitRef}
+            onChange={(value) => setSplitSizes({ ...splitSizes, [splitDir]: value })}
+          />
 
           <section className="pane pane-board" aria-label="Board">
             <div className="pane-head">

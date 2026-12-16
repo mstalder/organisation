@@ -117,3 +117,10 @@ export function relativeTime(iso: string | null | undefined): string {
 export function initials(name: string) {
   return name.trim().slice(0, 1).toUpperCase() || "?";
 }
+
+/** ID für einen neuen Checklistenpunkt. */
+export function newId() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}

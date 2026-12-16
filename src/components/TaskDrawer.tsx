@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { STATUSES, STATUS_META, type Board, type ChecklistItem, type MindNode, type Task } from "@/lib/types";
-import { relativeTime } from "./client";
+import { newId, relativeTime } from "./client";
 import { CloseIcon, LinkIcon, PlusIcon, TrashIcon } from "./Icons";
 
 export interface TaskPatchBody {
@@ -27,12 +27,6 @@ interface Props {
   onShowInMindmap(nodeId: number): void;
   onShowInBoard(taskId: number): void;
   onCreateNode(parentId: number | null): void;
-}
-
-function newId() {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 export default function TaskDrawer({ task, boards, nodes, tasks, ...cb }: Props) {
@@ -208,7 +202,7 @@ export default function TaskDrawer({ task, boards, nodes, tasks, ...cb }: Props)
                 className="check-text"
                 defaultValue={item.text}
                 maxLength={300}
-                aria-label="Checklisten-Punkt"
+                aria-label="Checklistenpunkt"
                 onBlur={(e) => {
                   const text = e.target.value.trim();
                   if (!text) e.target.value = item.text;

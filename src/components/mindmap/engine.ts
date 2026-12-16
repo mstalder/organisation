@@ -4,20 +4,22 @@ import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import type { Board, MindNode, Task } from "@/lib/types";
-import { layoutBoard, type BoardLayout, type LayoutNode } from "./layout";
-import { nodeKey, rootKey, type Layout3d, type MindSelection } from "./keys";
+import { actionAt, actionLabel, cardActions, layoutBoard, type BoardLayout, type LayoutNode } from "./layout";
+import { nodeKey, rootKey, type CardAction, type Layout3d, type MindSelection } from "./keys";
 import { TextureFactory, cornerRadius, type TexRef } from "./textures";
 
 // WebGL-Szene für die Mindmaps: jede sichtbare Board-Mindmap ist eine Ebene (Glasplatte).
 // "flat" legt die Ebenen untereinander (wie im Mockup), "stack" kippt sie zu einem
 // 3D-Stapel. Die Szene meldet Hover, Auswahl und Drag an React zurück.
 
-export type { Layout3d, MindSelection };
+export type { CardAction, Layout3d, MindSelection };
 
 export interface EngineCallbacks {
   onHover(sel: MindSelection | null): void;
   onSelect(sel: MindSelection | null): void;
   onDoubleClick(sel: MindSelection): void;
+  /** Klick auf ein Zeichen einer Karte («+» oder Checkliste). */
+  onCardAction(sel: MindSelection, action: CardAction): void;
   onDragStart(nodeId: number, x: number, y: number): void;
   onDragMove(x: number, y: number): void;
   onDragEnd(x: number, y: number): void;
@@ -34,6 +36,9 @@ interface CardView {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   node: LayoutNode;
   hover: number;
+  /** Aktuelle Textur (wechselt, wenn ein Zeichen hervorgehoben wird). */
+  texKey: string;
+  hot: CardAction | null;
 }
 
 interface BoardView {
@@ -138,11 +143,19 @@ export class MindmapEngine {
   private autoFit = true;
 
   private hoverKey: string | null = null;
+  private hoverAction: CardAction | null = null;
   private highlightKey: string | null = null;
   private selectedKey: string | null = null;
   private dropKey: string | null = null;
   private draggingKey: string | null = null;
-  private pressed: { key: string | null; x: number; y: number; pointerId: number; dragging: boolean } | null = null;
+  private pressed: {
+    key: string | null;
+    action: CardAction | null;
+    x: number;
+    y: number;
+    pointerId: number;
+    dragging: boolean;
+  } | null = null;
   private overlayEl: HTMLElement | null = null;
   private camAnim: {
     fromPos: THREE.Vector3;
@@ -442,6 +455,7 @@ export class MindmapEngine {
     this.computeTargets();
     if (this.needsFit) this.fitView(this.views.size > 0 && this.hasRendered);
     this.refreshGlows();
+    this.refreshHot();
   }
 
   private hasRendered = false;
@@ -450,7 +464,9 @@ export class MindmapEngine {
     const parts = [board.title, board.color, board.letter, String(taskCount)];
     for (const n of nodes) {
       const t = taskByNode.get(n.id);
-      parts.push(`${n.id}:${n.parentId}:${n.position}:${n.title}:${t ? t.status : ""}`);
+      // Titel und Checkliste des Tasks bestimmen das Checklisten-Zeichen seiner Unterknoten.
+      const checklist = t ? t.checklist.map((c) => `${c.done ? "x" : "o"}${c.text}`).join("\u0001") : "";
+      parts.push(`${n.id}:${n.parentId}:${n.position}:${n.title}:${t ? `${t.status}:${t.title}:${checklist}` : ""}`);
     }
     return parts.join("|");
   }
@@ -580,8 +596,9 @@ export class MindmapEngine {
 
     // Karten
     for (const n of layout.nodes) {
+      const ref = this.tex.card(n, board);
       const material = new THREE.MeshBasicMaterial({
-        map: this.useTex(view, this.tex.card(n, board)),
+        map: this.useTex(view, ref),
         transparent: true,
         alphaTest: 0.02,
         side: THREE.DoubleSide,
@@ -592,7 +609,7 @@ export class MindmapEngine {
       mesh.renderOrder = 3;
       mesh.userData.key = n.key;
       view.content.add(mesh);
-      view.cards.set(n.key, { mesh, node: n, hover: 0 });
+      view.cards.set(n.key, { mesh, node: n, hover: 0, texKey: ref.key, hot: null });
       view.fadeMaterials.push(material);
     }
 
@@ -796,6 +813,11 @@ export class MindmapEngine {
   // --- Picking und Eingabe ------------------------------------------------------------------
 
   private pickCard(clientX: number, clientY: number): CardView | null {
+    return this.pickHit(clientX, clientY)?.card ?? null;
+  }
+
+  /** Karte unter dem Punkt und, falls getroffen, das Zeichen darauf. */
+  private pickHit(clientX: number, clientY: number): { card: CardView; action: CardAction | null } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
@@ -810,7 +832,11 @@ export class MindmapEngine {
       }
     }
     const hit = this.raycaster.intersectObjects(meshes, false)[0];
-    return hit ? (lookup.get(hit.object) ?? null) : null;
+    const card = hit ? lookup.get(hit.object) : undefined;
+    if (!hit || !card) return null;
+    // uv der Ebene: (0,0) unten links – umrechnen in Karten-Pixel mit y nach unten.
+    const action = hit.uv ? actionAt(card.node, hit.uv.x * card.node.w, (1 - hit.uv.y) * card.node.h) : null;
+    return { card, action };
   }
 
   private selectionOf(node: LayoutNode): MindSelection {
@@ -819,24 +845,65 @@ export class MindmapEngine {
       : { kind: "node", nodeId: node.nodeId!, boardId: node.boardId };
   }
 
-  private setHover(card: CardView | null) {
+  private setHover(card: CardView | null, action: CardAction | null = null) {
     const key = card?.node.key ?? null;
-    if (key === this.hoverKey) return;
-    this.hoverKey = key;
-    this.applyEdgeHighlight();
-    this.renderer.domElement.style.cursor = card ? (card.node.kind === "root" ? "pointer" : "grab") : "";
-    this.callbacks.onHover(card ? this.selectionOf(card.node) : null);
+    if (key !== this.hoverKey) {
+      const previous = this.hoverKey ? this.findCard(this.hoverKey) : null;
+      if (previous) this.setCardHot(previous.view, previous.card, null);
+      this.hoverKey = key;
+      this.applyEdgeHighlight();
+      this.callbacks.onHover(card ? this.selectionOf(card.node) : null);
+    }
+    this.hoverAction = card ? action : null;
+    const found = card ? this.findCard(card.node.key) : null;
+    if (found) this.setCardHot(found.view, found.card, this.hoverAction);
+    const canvas = this.renderer.domElement;
+    canvas.style.cursor = action ? "pointer" : card ? (card.node.kind === "root" ? "pointer" : "grab") : "";
+    const label = card && action ? actionLabel(card.node, action) : "";
+    if (canvas.title !== label) canvas.title = label;
+  }
+
+  /** Hebt ein Zeichen der Karte hervor (eigene Textur-Variante) oder nimmt die Hervorhebung zurück. */
+  private setCardHot(view: BoardView, card: CardView, hot: CardAction | null) {
+    if (card.hot === hot || !view.layout) return;
+    const ref = this.tex.card(card.node, view.layout.board, hot);
+    const old = card.texKey;
+    card.mesh.material.map = ref.texture;
+    card.texKey = ref.key;
+    card.hot = hot;
+    const index = view.texKeys.indexOf(old);
+    if (index >= 0) view.texKeys.splice(index, 1);
+    view.texKeys.push(ref.key);
+    this.tex.release(old);
+  }
+
+  /** Nach dem Neuaufbau einer Ebene: Hervorhebung des Zeichens unter dem Mauszeiger wiederherstellen. */
+  private refreshHot() {
+    if (!this.hoverKey) return;
+    const found = this.findCard(this.hoverKey);
+    if (!found) return;
+    const action = this.hoverAction;
+    const valid = action && cardActions(found.card.node).some((spot) => spot.action === action) ? action : null;
+    this.setHover(found.card, valid);
   }
 
   private onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
-    const card = this.pickCard(e.clientX, e.clientY);
+    const hit = this.pickHit(e.clientX, e.clientY);
+    const card = hit?.card ?? null;
     // Auf einer Karte übernimmt die Szene das Ziehen, nicht die Kamerasteuerung.
     if (card) {
       this.controls.enabled = false;
       this.renderer.domElement.setPointerCapture(e.pointerId);
     }
-    this.pressed = { key: card?.node.key ?? null, x: e.clientX, y: e.clientY, pointerId: e.pointerId, dragging: false };
+    this.pressed = {
+      key: card?.node.key ?? null,
+      action: hit?.action ?? null,
+      x: e.clientX,
+      y: e.clientY,
+      pointerId: e.pointerId,
+      dragging: false,
+    };
   };
 
   private onPointerMove = (e: PointerEvent) => {
@@ -847,6 +914,7 @@ export class MindmapEngine {
       if (!p.dragging && draggable && Math.hypot(e.clientX - p.x, e.clientY - p.y) > DRAG_THRESHOLD) {
         p.dragging = true;
         this.draggingKey = p.key;
+        this.setHover(null);
         this.renderer.domElement.style.cursor = "grabbing";
         this.callbacks.onDragStart(found.card.node.nodeId!, e.clientX, e.clientY);
       }
@@ -855,7 +923,10 @@ export class MindmapEngine {
         return;
       }
     }
-    if (!p) this.setHover(this.pickCard(e.clientX, e.clientY));
+    if (!p) {
+      const hit = this.pickHit(e.clientX, e.clientY);
+      this.setHover(hit?.card ?? null, hit?.action ?? null);
+    }
   };
 
   private finishPress(e: PointerEvent, cancelled: boolean) {
@@ -876,7 +947,8 @@ export class MindmapEngine {
     if (cancelled) return;
     if (Math.hypot(e.clientX - p.x, e.clientY - p.y) <= DRAG_THRESHOLD) {
       const found = p.key ? this.findCard(p.key) : null;
-      this.callbacks.onSelect(found ? this.selectionOf(found.card.node) : null);
+      if (found && p.action) this.callbacks.onCardAction(this.selectionOf(found.card.node), p.action);
+      else this.callbacks.onSelect(found ? this.selectionOf(found.card.node) : null);
     }
   }
 
@@ -887,8 +959,10 @@ export class MindmapEngine {
   };
 
   private onDoubleClick = (e: MouseEvent) => {
-    const card = this.pickCard(e.clientX, e.clientY);
-    if (card) this.callbacks.onDoubleClick(this.selectionOf(card.node));
+    const hit = this.pickHit(e.clientX, e.clientY);
+    // Doppelklick auf ein Zeichen: Die beiden Klicks wurden schon als Aktionen behandelt.
+    if (hit?.action) return;
+    if (hit) this.callbacks.onDoubleClick(this.selectionOf(hit.card.node));
     else this.fitView(true);
   };
 
@@ -981,7 +1055,12 @@ export class MindmapEngine {
     const y = ((1 - p.y) / 2) * this.height;
     const inside = p.z < 1 && x > -40 && x < this.width + 40 && y > -40 && y < this.height + 40;
     el.style.visibility = inside ? "visible" : "hidden";
-    el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    // Die Leiste ist über der Karte zentriert; am Rand seitlich so verschieben, dass sie ganz sichtbar bleibt.
+    const inner = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : null;
+    const half = inner ? inner.offsetWidth / 2 : 0;
+    const margin = 8;
+    const cx = half > 0 ? Math.max(half + margin, Math.min(this.width - half - margin, x)) : x;
+    el.style.transform = `translate3d(${Math.round(cx)}px, ${Math.round(y)}px, 0)`;
   }
 
   private tick = (now: number) => {

@@ -88,6 +88,7 @@ export async function createNode(input: { boardId: number; parentId: number | nu
 export async function updateNode(
   id: number,
   patch: Partial<{ title: string; parentId: number | null; position: number }>,
+  userId: number,
 ): Promise<void> {
   const current = await query<{ board_id: number; parent_board: number | null; cyclic: boolean }>(
     `WITH RECURSIVE sub AS (
@@ -131,8 +132,18 @@ export async function updateNode(
   if (patch.position !== undefined) add("position", patch.position);
   if (sets.length === 0) return;
 
-  await query(`UPDATE nodes SET ${sets.join(", ")} WHERE id = $1`, values);
-  await query("UPDATE boards SET updated_at = now() WHERE id = $1", [node.board_id]);
+  await transaction(async (client) => {
+    await client.query(`UPDATE nodes SET ${sets.join(", ")} WHERE id = $1`, values);
+    if (patch.title !== undefined) {
+      // Ein verknüpfter Task trägt den Namen seines Knotens: beim Umbenennen mitziehen.
+      await client.query(
+        `UPDATE tasks SET title = $2::text, updated_at = now(), updated_by = $3::int
+          WHERE node_id = $1::int AND title IS DISTINCT FROM $2::text`,
+        [id, patch.title, userId],
+      );
+    }
+    await client.query("UPDATE boards SET updated_at = now() WHERE id = $1", [node.board_id]);
+  });
 }
 
 /**
