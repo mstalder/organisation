@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type SyntheticEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
 import { ArrowRightIcon, CloseIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
 
 export type ToolbarMode = "menu" | "add" | "rename" | "delete";
@@ -10,19 +10,54 @@ interface Props {
   title: string;
   hasTask: boolean;
   descendants: number;
+  /** Titel der Tasks, die mit dem Knoten oder einem seiner Unterknoten verknüpft sind. */
+  linkedTasks: string[];
   initialMode: ToolbarMode;
   onAddChild(title: string): void;
   onRename(title: string): void;
-  onDelete(): void;
+  /** withTasks: verknüpfte Tasks mitlöschen, statt nur ihre Verknüpfung zu lösen. */
+  onDelete(withTasks: boolean): void;
   onMakeTask(): void;
   onOpenTask(): void;
   onEditBoard(): void;
   onClose(): void;
 }
 
+function clip(text: string, max = 48) {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+/** «A» · «A» und «B» · «A», «B» und «C» · «A», «B» und 3 weitere */
+function titleList(titles: string[]) {
+  const quoted = titles.map((t) => `«${clip(t)}»`);
+  if (quoted.length > 3) return `${quoted.slice(0, 2).join(", ")} und ${quoted.length - 2} weitere`;
+  if (quoted.length === 1) return quoted[0];
+  return `${quoted.slice(0, -1).join(", ")} und ${quoted[quoted.length - 1]}`;
+}
+
 export default function NodeToolbar(props: Props) {
   const [mode, setMode] = useState<ToolbarMode>(props.kind === "root" && props.initialMode !== "add" ? "menu" : props.initialMode);
   const [value, setValue] = useState(props.initialMode === "rename" ? props.title : "");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // autoFocus greift nicht, solange die Leiste unsichtbar ist: Die 3D-Ansicht blendet sie erst im
+  // nächsten Frame ein, nach einer Kamerafahrt evtl. später. Deshalb nachfassen, bis das Feld den
+  // Fokus hat – ausser es wird inzwischen in einem anderen Feld getippt.
+  useEffect(() => {
+    if (mode !== "add" && mode !== "rename") return;
+    const until = performance.now() + 1500;
+    let raf = 0;
+    const tryFocus = () => {
+      const input = inputRef.current;
+      const active = document.activeElement;
+      if (!input || active === input) return;
+      if (active instanceof HTMLElement && active.closest("input, textarea, select, [contenteditable='true']")) return;
+      input.focus();
+      if (document.activeElement !== input && performance.now() < until) raf = requestAnimationFrame(tryFocus);
+    };
+    raf = requestAnimationFrame(tryFocus);
+    return () => cancelAnimationFrame(raf);
+  }, [mode]);
 
   const open = (next: ToolbarMode) => {
     setValue(next === "rename" ? props.title : "");
@@ -44,11 +79,15 @@ export default function NodeToolbar(props: Props) {
 
   const stop = (e: SyntheticEvent) => e.stopPropagation();
 
+  const taskCount = props.linkedTasks.length;
+  const nodeLabel = `«${props.title}»${props.descendants > 0 ? ` und ${props.descendants} Unterknoten` : ""}`;
+
   return (
     <div className="node-toolbar-inner" onPointerDown={stop} onDoubleClick={stop} role="toolbar" aria-label="Knoten bearbeiten">
       {(mode === "add" || mode === "rename") && (
         <form onSubmit={submit} style={{ display: "flex", gap: 4, margin: 0 }}>
           <input
+            ref={inputRef}
             autoFocus
             value={value}
             maxLength={120}
@@ -71,24 +110,44 @@ export default function NodeToolbar(props: Props) {
         </form>
       )}
 
-      {mode === "delete" && (
+      {mode === "delete" && taskCount === 0 && (
         <>
-          <span style={{ fontSize: 12, color: "var(--text-2)", padding: "0 6px" }}>
-            «{props.title}»{props.descendants > 0 ? ` und ${props.descendants} Unterknoten` : ""} löschen?
-          </span>
-          <button type="button" className="tb" onClick={() => setMode("menu")}>
+          <span style={{ fontSize: 12, color: "var(--text-2)", padding: "0 6px" }}>{nodeLabel} löschen?</span>
+          <button type="button" className="tb" autoFocus onClick={() => setMode("menu")}>
             Abbrechen
           </button>
-          <button type="button" className="tb danger" onClick={props.onDelete}>
+          <button type="button" className="tb danger" onClick={() => props.onDelete(false)}>
             <TrashIcon size={14} />
             Löschen
           </button>
         </>
       )}
 
+      {mode === "delete" && taskCount > 0 && (
+        <div className="tb-confirm" role="group" aria-label="Löschen bestätigen">
+          <strong>{nodeLabel} löschen?</strong>
+          <span>
+            {taskCount === 1 ? "Verknüpfter Task" : `${taskCount} verknüpfte Tasks`}: {titleList(props.linkedTasks)}.{" "}
+            {taskCount === 1 ? "Soll er auch gelöscht werden?" : "Sollen sie auch gelöscht werden?"}
+          </span>
+          <div className="tb-confirm-actions">
+            <button type="button" className="tb" autoFocus onClick={() => setMode("menu")}>
+              Abbrechen
+            </button>
+            <button type="button" className="tb" onClick={() => props.onDelete(false)}>
+              {taskCount === 1 ? "Task behalten" : "Tasks behalten"}
+            </button>
+            <button type="button" className="tb danger" onClick={() => props.onDelete(true)}>
+              <TrashIcon size={14} />
+              {taskCount === 1 ? "Task auch löschen" : "Tasks auch löschen"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {mode === "menu" && (
         <>
-          <button type="button" className="tb" onClick={() => open("add")} title="Unterknoten hinzufügen (Tab)">
+          <button type="button" className="tb" onClick={() => open("add")} title="Unterknoten hinzufügen (N oder Tab)">
             <PlusIcon size={14} />
             Knoten
           </button>

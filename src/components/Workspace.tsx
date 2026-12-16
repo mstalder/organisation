@@ -144,6 +144,19 @@ function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+function deletedNodeMessage(title: string, linked: Task[], withTasks: boolean) {
+  const node = `Knoten «${title}»`;
+  if (linked.length === 0) return `${node} gelöscht`;
+  if (withTasks) {
+    return linked.length === 1
+      ? `${node} und Task «${linked[0].title}» gelöscht`
+      : `${node} und ${plural(linked.length, "Task", "Tasks")} gelöscht`;
+  }
+  return linked.length === 1
+    ? `${node} gelöscht – der Task bleibt im Board.`
+    : `${node} gelöscht – die ${plural(linked.length, "Task", "Tasks")} bleiben im Board.`;
+}
+
 export default function Workspace({ user, initialState }: { user: SessionUser; initialState: AppState }) {
   const { state, mutate, setLocal, toast, toasts } = useAppData(initialState);
 
@@ -391,21 +404,31 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     );
   };
 
-  const deleteNode = (id: number) => {
-    const title = nodeById.get(id)?.title;
+  /** Löscht einen Knoten samt Unterknoten; verknüpfte Tasks werden mitgelöscht oder bleiben unverknüpft im Board. */
+  const deleteNode = (id: number, withTasks: boolean) => {
+    const title = nodeById.get(id)?.title ?? "";
+    const subtree = descendantIds(state.nodes, id).add(id);
+    const linked = state.tasks.filter((t) => t.nodeId !== null && subtree.has(t.nodeId));
     setSelected(null);
+    if (withTasks) {
+      const ids = new Set(linked.map((t) => t.id));
+      setDrawer((d) => (d && ids.has(d.taskId) ? null : d));
+    }
     void mutate(
       (s) => {
         const gone = descendantIds(s.nodes, id).add(id);
+        const linkedToGone = (t: Task) => t.nodeId !== null && gone.has(t.nodeId);
         return {
           ...s,
           nodes: s.nodes.filter((n) => !gone.has(n.id)),
-          tasks: s.tasks.map((t) => (t.nodeId !== null && gone.has(t.nodeId) ? { ...t, nodeId: null } : t)),
+          tasks: withTasks
+            ? s.tasks.filter((t) => !linkedToGone(t))
+            : s.tasks.map((t) => (linkedToGone(t) ? { ...t, nodeId: null } : t)),
         };
       },
-      () => api<MutationResult<never>>("DELETE", `/api/nodes/${real(id)}`),
+      () => api<MutationResult<never>>("DELETE", `/api/nodes/${real(id)}${withTasks ? "?tasks=delete" : ""}`),
     );
-    toast(`Knoten «${title ?? ""}» gelöscht – verknüpfte Tasks bleiben im Board.`);
+    toast(deletedNodeMessage(title, linked, withTasks));
   };
 
   const makeTask = (node: MindNode) => {
@@ -781,7 +804,24 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     openToolbar(sel.kind === "root" ? "add" : "rename");
   });
 
-  // Tastatur: Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl aufheben.
+  /**
+   * Neuer Knoten («+» oder Taste N): unter dem gewählten Knoten bzw. der gewählten Wurzel.
+   * Ohne Auswahl direkt am Board unter dem Mauszeiger, sonst am ersten sichtbaren Board.
+   */
+  const startNewNode = useStableCallback(() => {
+    if (activeSelection) {
+      openToolbar("add");
+      return;
+    }
+    const boardId = hoverMind?.boardId ?? visibleBoards[0]?.id;
+    if (boardId === undefined) return;
+    setSelected({ kind: "root", boardId });
+    openToolbar("add");
+    mindRef.current?.focusBoard(boardId);
+  });
+
+  // Tastatur: N neuer Knoten, Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl aufheben.
+  // (Cmd+T geht nicht: Den Shortcut behält der Browser für neue Tabs, die Seite bekommt ihn nie zu sehen.)
   const onKeyDown = useStableCallback((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
     if (dragRef.current) {
@@ -791,9 +831,15 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       }
       return;
     }
-    if (drawer || boardDialog || accountOpen || !activeSelection || view === "board" || view === "boards") return;
+    if (drawer || boardDialog || accountOpen || view === "board" || view === "boards") return;
     const target = e.target instanceof Element ? e.target : null;
     if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+    if (e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      if (!e.repeat) startNewNode();
+      return;
+    }
+    if (!activeSelection) return;
     if (e.key === "Escape") {
       setSelected(null);
       return;
@@ -833,6 +879,16 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const selectedNode = activeSelection?.kind === "node" ? nodeById.get(activeSelection.nodeId) : undefined;
   const selectedBoard = activeSelection ? boardById.get(activeSelection.boardId) : undefined;
   const selectedTask = selectedNode ? taskByNode.get(selectedNode.id) : undefined;
+  const selectedSubtree = selectedNode ? descendantIds(state.nodes, selectedNode.id) : null;
+  const selectedLinkedTitles =
+    selectedNode && selectedSubtree
+      ? state.tasks
+          .filter((t) => t.nodeId !== null && (t.nodeId === selectedNode.id || selectedSubtree.has(t.nodeId)))
+          .map((t) => t.title)
+      : [];
+  const addNodeTitle = selectedBoard
+    ? `Neuer Knoten unter «${selectedNode?.title ?? selectedBoard.title}» (N)`
+    : "Neuer Knoten (N)";
 
   const n = visibleBoards.length;
   const scope =
@@ -844,7 +900,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     view === "board"
       ? "Karten ziehen, um Status oder Reihenfolge zu ändern – ein Klick öffnet die Details."
       : view === "mindmap"
-        ? "Klick wählt einen Knoten, Doppelklick benennt ihn um, Tab fügt einen Unterknoten an."
+        ? "Klick wählt einen Knoten, Doppelklick benennt ihn um, «+» oder N legt einen neuen Knoten an."
         : "Zieh einen Knoten in eine Spalte – der Task landet automatisch im Board seiner Mindmap.";
   const linkedCount = mindTasks.filter((t) => t.nodeId !== null).length;
   const boardTaskCount = mindTasks.length;
@@ -1073,14 +1129,15 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     kind={activeSelection.kind === "root" ? "root" : "node"}
                     title={selectedNode?.title ?? selectedBoard.title}
                     hasTask={Boolean(selectedTask)}
-                    descendants={selectedNode ? descendantIds(state.nodes, selectedNode.id).size : 0}
+                    descendants={selectedSubtree?.size ?? 0}
+                    linkedTasks={selectedLinkedTitles}
                     initialMode={toolbar.mode}
                     onAddChild={(title) => createNode(selectedBoard.id, selectedNode?.id ?? null, title)}
                     onRename={(title) => {
                       if (selectedNode) renameNode(selectedNode.id, title);
                     }}
-                    onDelete={() => {
-                      if (selectedNode) deleteNode(selectedNode.id);
+                    onDelete={(withTasks) => {
+                      if (selectedNode) deleteNode(selectedNode.id, withTasks);
                     }}
                     onMakeTask={() => {
                       if (selectedNode) makeTask(selectedNode);
@@ -1093,11 +1150,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                   />
                 )}
               </div>
-              <div className="stage-hint">
-                {layout3d === "flat"
-                  ? "Ziehen verschiebt · Mausrad zoomt · Knoten in eine Spalte ziehen"
-                  : "Ziehen dreht · rechte Maustaste verschiebt · Mausrad zoomt"}
-              </div>
+              {visibleBoards.length > 0 && (
+                <button type="button" className="stage-add" onClick={startNewNode} title={addNodeTitle} aria-label={addNodeTitle}>
+                  <PlusIcon size={20} />
+                </button>
+              )}
             </div>
           </section>
 

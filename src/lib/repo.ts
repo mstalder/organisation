@@ -1,4 +1,4 @@
-import { query } from "./db";
+import { query, transaction } from "./db";
 import { HttpError } from "./http";
 import type { AppState, Board, ChecklistItem, MindNode, Status, Task } from "./types";
 
@@ -135,10 +135,28 @@ export async function updateNode(
   await query("UPDATE boards SET updated_at = now() WHERE id = $1", [node.board_id]);
 }
 
-export async function deleteNode(id: number): Promise<void> {
-  const res = await query<{ board_id: number }>("DELETE FROM nodes WHERE id = $1 RETURNING board_id", [id]);
-  if (!res.rows[0]) throw new HttpError(404, "Knoten nicht gefunden");
-  await query("UPDATE boards SET updated_at = now() WHERE id = $1", [res.rows[0].board_id]);
+/**
+ * Löscht einen Knoten samt Unterknoten. Verknüpfte Tasks werden mit `deleteTasks` mitgelöscht,
+ * sonst bleiben sie ohne Verknüpfung im Board (ON DELETE SET NULL).
+ */
+export async function deleteNode(id: number, deleteTasks = false): Promise<void> {
+  await transaction(async (client) => {
+    if (deleteTasks) {
+      // UNION statt UNION ALL: endet auch dann, wenn die Baumstruktur je einen Zyklus enthielte.
+      await client.query(
+        `WITH RECURSIVE subtree AS (
+           SELECT id FROM nodes WHERE id = $1
+           UNION
+           SELECT n.id FROM nodes n JOIN subtree s ON n.parent_id = s.id
+         )
+         DELETE FROM tasks WHERE node_id IN (SELECT id FROM subtree)`,
+        [id],
+      );
+    }
+    const res = await client.query<{ board_id: number }>("DELETE FROM nodes WHERE id = $1 RETURNING board_id", [id]);
+    if (!res.rows[0]) throw new HttpError(404, "Knoten nicht gefunden");
+    await client.query("UPDATE boards SET updated_at = now() WHERE id = $1", [res.rows[0].board_id]);
+  });
 }
 
 // --- Tasks -------------------------------------------------------------------------------

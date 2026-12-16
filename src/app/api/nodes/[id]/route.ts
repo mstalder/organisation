@@ -15,8 +15,10 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   return Response.json({ state: await loadState() });
 });
 
-export const DELETE = route<Ctx>(async (_req, ctx) => {
+export const DELETE = route<Ctx>(async (req, ctx) => {
   await requireUser();
-  await deleteNode(await idParam(ctx));
+  // ?tasks=delete löscht die verknüpften Tasks des Knotens und seiner Unterknoten mit.
+  const deleteTasks = new URL(req.url).searchParams.get("tasks") === "delete";
+  await deleteNode(await idParam(ctx), deleteTasks);
   return Response.json({ state: await loadState() });
 });

@@ -63,6 +63,10 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   - Karte → Spalte: Status oder Reihenfolge ändern; in «Gestapelt» auch das Board wechseln
   - Karte → Knoten: verknüpfen
   - Karte → Wurzel einer Mindmap: neuen Knoten anlegen und verknüpfen
+- **Neuer Knoten:** «+» unten links in der Mindmap oder Taste N – unter dem gewählten Knoten, ohne Auswahl direkt am Board.
+  Cmd+T geht nicht, weil der Browser diesen Shortcut für neue Tabs reserviert.
+- **Knoten löschen:** Hängen Tasks am Knoten oder an seinen Unterknoten, fragt die App, ob sie mitgelöscht werden sollen.
+  Sonst bleiben sie ohne Verknüpfung im Board.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Entf löschen, Esc Auswahl aufheben
 
 Alle Benutzer sehen dieselben Boards. Änderungen der anderen Person erscheinen,
