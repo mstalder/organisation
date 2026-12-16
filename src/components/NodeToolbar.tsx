@@ -62,7 +62,7 @@ export default function NodeToolbar(props: Props) {
   const [value, setValue] = useState(props.initialMode === "rename" ? props.title : "");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // autoFocus greift nicht, solange die Leiste unsichtbar ist: Die 3D-Ansicht blendet sie erst im
+  // autoFocus greift nicht, solange die Leiste unsichtbar ist: Die Mindmap-Szene blendet sie erst im
   // nächsten Frame ein, nach einer Kamerafahrt evtl. später. Deshalb nachfassen, bis das Feld den
   // Fokus hat – ausser es wird inzwischen in einem anderen Feld getippt.
   useEffect(() => {

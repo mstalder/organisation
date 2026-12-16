@@ -11,7 +11,7 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: "Ideen-Board",
-  description: "Mindmaps in 3D und Kanban-Board im Split-View",
+  description: "Mindmaps und Kanban-Board im Split-View",
   robots: { index: false, follow: false },
 };
 

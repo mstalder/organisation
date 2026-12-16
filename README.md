@@ -60,7 +60,7 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 
 ## Bedienung
 
-- **Ansichten:** Boards (Übersicht), Board (nur Kanban), Mindmap (nur 3D), Split-View
+- **Ansichten:** Boards (Übersicht), Board (nur Kanban), Mindmap (nur Mindmap), Split-View
 - **Split-View:** «Nebeneinander» oder «Untereinander» wählen; die aktive Variante nochmals klicken schaltet auf das Board allein.
   Die Trennlinie zwischen Mindmap und Board lässt sich mit der Maus verschieben (auch mit den Pfeiltasten, Doppelklick stellt zurück).
   Grösse und Richtung merkt sich der Browser. Unter 1100 px Breite liegen die Bereiche fest untereinander.
@@ -68,8 +68,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Boards:** Das Kürzel eines Boards hat bis 8 Zeichen (z. B. «WEB-2027») und wird in Grossbuchstaben gespeichert.
 - **Ebenen:** Die Chips über der Arbeitsfläche blenden Boards ein und aus.
   «Einzeln» zeigt ein Board, «Ebenen» führt alle sichtbaren Boards zusammen, «Gestapelt» zeigt eine Bahn pro Board.
-- **3D:** «Flach» legt die Ebenen untereinander, «3D-Stapel» kippt sie zu einem Stapel.
-  Mausrad zoomt, Ziehen auf freier Fläche verschiebt bzw. dreht die Ansicht, Doppelklick auf freie Fläche zentriert.
+- **Mindmap:** Die Ebenen liegen flach untereinander. Mausrad bzw. zwei Finger zoomen,
+  Ziehen auf freier Fläche verschiebt die Ansicht (drehen lässt sie sich nicht), Doppelklick auf freie Fläche zentriert.
 - **Drag & Drop:**
   - Knoten → Spalte: Task anlegen, oder den verknüpften Task verschieben
   - Knoten → anderer Knoten derselben Mindmap: umhängen

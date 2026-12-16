@@ -2,8 +2,6 @@
 
 import type { ChecklistItem, Task } from "@/lib/types";
 
-export type Layout3d = "flat" | "stack";
-
 export type MindSelection =
   | { kind: "node"; nodeId: number; boardId: number }
   | { kind: "root"; boardId: number };

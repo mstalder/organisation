@@ -5,14 +5,14 @@ import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import type { Board, MindNode, Task } from "@/lib/types";
 import { actionAt, actionLabel, cardActions, layoutBoard, type BoardLayout, type LayoutNode } from "./layout";
-import { nodeKey, rootKey, type CardAction, type Layout3d, type MindSelection } from "./keys";
+import { nodeKey, rootKey, type CardAction, type MindSelection } from "./keys";
 import { TextureFactory, cornerRadius, type TexRef } from "./textures";
 
-// WebGL-Szene für die Mindmaps: jede sichtbare Board-Mindmap ist eine Ebene (Glasplatte).
-// "flat" legt die Ebenen untereinander (wie im Mockup), "stack" kippt sie zu einem
-// 3D-Stapel. Die Szene meldet Hover, Auswahl und Drag an React zurück.
+// WebGL-Szene für die Mindmaps: jede sichtbare Board-Mindmap ist eine Ebene (Glasplatte), die
+// Ebenen liegen flach untereinander. Die Kamera schaut immer gerade darauf: Sie lässt sich nur
+// verschieben und zoomen, nicht drehen. Die Szene meldet Hover, Auswahl und Drag an React zurück.
 
-export type { CardAction, Layout3d, MindSelection };
+export type { CardAction, MindSelection };
 
 export interface EngineCallbacks {
   onHover(sel: MindSelection | null): void;
@@ -60,7 +60,6 @@ interface BoardView {
   opacity: number;
   removing: boolean;
   targetPos: THREE.Vector3;
-  targetQuat: THREE.Quaternion;
 }
 
 interface Glow {
@@ -72,17 +71,7 @@ interface Glow {
 
 const BG = new THREE.Color("#101017");
 const HIGHLIGHT_EDGE = "#A78BFA";
-const STACK_TILT = 1.0;
-const STACK_AZIMUTH = -0.5;
-const STACK_ELEVATION = 0.42;
 const DRAG_THRESHOLD = 6;
-const MAX_SPINE_SEGMENTS = 64;
-const SPINE_CORNERS: [number, number][] = [
-  [-1, 1],
-  [1, 1],
-  [-1, -1],
-  [1, -1],
-];
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -122,15 +111,12 @@ export class MindmapEngine {
   private views = new Map<number, BoardView>();
   private grid: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private gridTargetPos = new THREE.Vector3(0, 0, -80);
-  private gridTargetQuat = new THREE.Quaternion();
-  private spine: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   private highlightEdgeMaterial: LineMaterial;
   private unitPlane = new THREE.PlaneGeometry(1, 1);
   private glows: Record<"highlight" | "selected" | "drop" | "pulse", Glow>;
   private pulseUntil = 0;
 
   private data: EngineData = { boards: [], nodes: [], tasks: [], collapsed: new Set() };
-  private layout: Layout3d = "flat";
   private fontsReady = false;
   private disposed = false;
   private raf = 0;
@@ -192,12 +178,14 @@ export class MindmapEngine {
     this.controls.zoomToCursor = true;
     this.controls.minDistance = 160;
     this.controls.maxDistance = 9000;
-    this.controls.maxPolarAngle = Math.PI * 0.92;
+    // Nur verschieben und zoomen: Ziehen verschiebt, Mausrad bzw. zwei Finger zoomen.
+    this.controls.enableRotate = false;
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    this.controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
     this.controls.addEventListener("start", () => {
       this.camAnim = null;
       this.autoFit = false;
     });
-    this.applyControlScheme();
 
     this.grid = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
@@ -221,16 +209,6 @@ export class MindmapEngine {
     this.grid.position.copy(this.gridTargetPos);
     this.grid.renderOrder = -1;
     this.scene.add(this.grid);
-
-    const spineGeometry = new THREE.BufferGeometry();
-    spineGeometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX_SPINE_SEGMENTS * 6), 3));
-    spineGeometry.setDrawRange(0, 0);
-    this.spine = new THREE.LineSegments(
-      spineGeometry,
-      new THREE.LineBasicMaterial({ color: "#4B4B63", transparent: true, opacity: 0, depthWrite: false }),
-    );
-    this.spine.frustumCulled = false;
-    this.scene.add(this.spine);
 
     this.highlightEdgeMaterial = new LineMaterial({
       color: new THREE.Color(HIGHLIGHT_EDGE).getHex(),
@@ -285,14 +263,6 @@ export class MindmapEngine {
     this.sync();
   }
 
-  setLayout(layout: Layout3d) {
-    if (layout === this.layout) return;
-    this.layout = layout;
-    this.applyControlScheme();
-    this.computeTargets();
-    this.fitView(true);
-  }
-
   setHighlight(key: string | null) {
     if (key === this.highlightKey) return;
     this.highlightKey = key;
@@ -333,47 +303,25 @@ export class MindmapEngine {
   }
 
   fitView(animate = true) {
-    const corners: THREE.Vector3[] = [];
+    const box = new THREE.Box3();
     for (const v of this.views.values()) {
       if (v.removing || !v.layout) continue;
       const { width: w, height: h } = v.layout;
-      for (const [cx, cy] of [
-        [-w / 2, h / 2],
-        [w / 2, h / 2],
-        [-w / 2, -h / 2],
-        [w / 2, -h / 2],
-      ]) {
-        corners.push(new THREE.Vector3(cx, cy, 0).applyQuaternion(v.targetQuat).add(v.targetPos));
-      }
+      box.expandByPoint(new THREE.Vector3(v.targetPos.x - w / 2, v.targetPos.y - h / 2, 0));
+      box.expandByPoint(new THREE.Vector3(v.targetPos.x + w / 2, v.targetPos.y + h / 2, 0));
     }
-    if (corners.length === 0 || !this.width || !this.height) return;
+    if (box.isEmpty() || !this.width || !this.height) return;
     this.needsFit = false;
     this.autoFit = true;
 
-    const center = new THREE.Box3().setFromPoints(corners).getCenter(new THREE.Vector3());
-    const dir = this.viewDirection();
-    const forward = dir.clone().negate();
-    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-    const up = new THREE.Vector3().crossVectors(right, forward).normalize();
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
     const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const tanH = tanV * this.camera.aspect;
-    let dist = 0;
-    for (const p of corners) {
-      const d = p.clone().sub(center);
-      const z = d.dot(forward);
-      dist = Math.max(dist, Math.abs(d.dot(right)) / tanH - z, Math.abs(d.dot(up)) / tanV - z);
-    }
+    let dist = Math.max(size.x / 2 / tanH, size.y / 2 / tanV);
     dist = Math.min(this.controls.maxDistance, Math.max(this.controls.minDistance, dist * 1.1 + 60));
-    this.animateCamera(center.clone().addScaledVector(dir, dist), center, animate);
-
-    if (this.layout === "stack") {
-      const minY = Math.min(...corners.map((c) => c.y));
-      this.gridTargetPos.set(center.x, minY - 140, center.z);
-      this.gridTargetQuat.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
-    } else {
-      this.gridTargetPos.set(center.x, center.y, -80);
-      this.gridTargetQuat.identity();
-    }
+    this.animateCamera(new THREE.Vector3(center.x, center.y, dist), center, animate);
+    this.gridTargetPos.set(center.x, center.y, -80);
   }
 
   dispose() {
@@ -396,8 +344,6 @@ export class MindmapEngine {
     this.controls.dispose();
     this.grid.geometry.dispose();
     this.grid.material.dispose();
-    this.spine.geometry.dispose();
-    this.spine.material.dispose();
     this.highlightEdgeMaterial.dispose();
     this.unitPlane.dispose();
     this.tex.disposeAll();
@@ -500,7 +446,6 @@ export class MindmapEngine {
       opacity: 0,
       removing: false,
       targetPos: new THREE.Vector3(),
-      targetQuat: new THREE.Quaternion(),
     };
     this.views.set(boardId, view);
     return view;
@@ -648,58 +593,21 @@ export class MindmapEngine {
   }
 
   private computeTargets() {
+    // Die Ebenen liegen untereinander, das Ganze um den Ursprung zentriert.
     const list = [...this.views.values()].filter((v) => !v.removing && v.layout).sort((a, b) => a.order - b.order);
-    if (this.layout === "flat") {
-      const gap = 44;
-      const total = list.reduce((sum, v) => sum + v.layout!.height, 0) + gap * Math.max(0, list.length - 1);
-      let top = total / 2;
-      for (const v of list) {
-        const h = v.layout!.height;
-        v.targetPos.set(0, top - h / 2, 0);
-        v.targetQuat.identity();
-        top -= h + gap;
-      }
-    } else {
-      const tilt = new THREE.Quaternion().setFromEuler(new THREE.Euler(-STACK_TILT, 0, 0));
-      let y = 0;
-      list.forEach((v, i) => {
-        const h = v.layout!.height;
-        if (i > 0) {
-          const prev = list[i - 1].layout!.height;
-          y -= (prev + h) * 0.5 * Math.cos(STACK_TILT) + 150;
-        }
-        v.targetPos.set(0, y, 0);
-        v.targetQuat.copy(tilt);
-      });
-      const shift = list.length ? -y / 2 : 0;
-      for (const v of list) v.targetPos.y += shift;
+    const gap = 44;
+    const total = list.reduce((sum, v) => sum + v.layout!.height, 0) + gap * Math.max(0, list.length - 1);
+    let top = total / 2;
+    for (const v of list) {
+      const h = v.layout!.height;
+      v.targetPos.set(0, top - h / 2, 0);
+      top -= h + gap;
     }
     for (const v of list) {
       if (v.opacity === 0 && v.group.position.lengthSq() === 0) {
         // neue Ebene: von leicht unterhalb einblenden
         v.group.position.copy(v.targetPos).add(new THREE.Vector3(0, -60, 0));
-        v.group.quaternion.copy(v.targetQuat);
       }
-    }
-  }
-
-  private viewDirection() {
-    if (this.layout === "flat") return new THREE.Vector3(0, 0, 1);
-    return new THREE.Vector3(
-      Math.sin(STACK_AZIMUTH) * Math.cos(STACK_ELEVATION),
-      Math.sin(STACK_ELEVATION),
-      Math.cos(STACK_AZIMUTH) * Math.cos(STACK_ELEVATION),
-    ).normalize();
-  }
-
-  private applyControlScheme() {
-    const { MOUSE, TOUCH } = THREE;
-    if (this.layout === "flat") {
-      this.controls.mouseButtons = { LEFT: MOUSE.PAN, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.ROTATE };
-      this.controls.touches = { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_ROTATE };
-    } else {
-      this.controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN };
-      this.controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
     }
   }
 
@@ -725,15 +633,9 @@ export class MindmapEngine {
     const found = this.findCard(key);
     if (!found) return;
     const { view, card } = found;
-    const world = card.mesh.position
-      .clone()
-      .add(view.content.position)
-      .applyQuaternion(view.targetQuat)
-      .add(view.targetPos);
-    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
-    if (this.layout === "flat") dir.set(0, 0, 1);
+    const world = card.mesh.position.clone().add(view.content.position).add(view.targetPos);
     this.autoFit = false;
-    this.animateCamera(world.clone().addScaledVector(dir, 720), world, true);
+    this.animateCamera(world.clone().add(new THREE.Vector3(0, 0, 720)), world, true);
     this.pulseUntil = performance.now() + 2200;
     this.placeGlow(this.glows.pulse, key);
   }
@@ -1001,33 +903,6 @@ export class MindmapEngine {
     if (this.needsFit || this.autoFit) this.fitView(false);
   }
 
-  private updateSpine() {
-    const list = [...this.views.values()].filter((v) => !v.removing && v.layout).sort((a, b) => a.order - b.order);
-    const target = this.layout === "stack" && list.length > 1 ? 0.55 : 0;
-    const mat = this.spine.material;
-    mat.opacity += (target - mat.opacity) * 0.1;
-    this.spine.visible = mat.opacity > 0.01;
-    if (!this.spine.visible) return;
-    const attr = this.spine.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const corner = (v: BoardView, sx: number, sy: number) =>
-      new THREE.Vector3((sx * v.layout!.width) / 2, (sy * v.layout!.height) / 2, 0)
-        .applyQuaternion(v.group.quaternion)
-        .add(v.group.position);
-    let segment = 0;
-    for (let i = 0; i < list.length - 1 && segment < MAX_SPINE_SEGMENTS; i++) {
-      for (const [sx, sy] of SPINE_CORNERS) {
-        if (segment >= MAX_SPINE_SEGMENTS) break;
-        const a = corner(list[i], sx, sy);
-        const b = corner(list[i + 1], sx, sy);
-        attr.setXYZ(segment * 2, a.x, a.y, a.z);
-        attr.setXYZ(segment * 2 + 1, b.x, b.y, b.z);
-        segment++;
-      }
-    }
-    attr.needsUpdate = true;
-    this.spine.geometry.setDrawRange(0, segment * 2);
-  }
-
   private updateParticles(view: BoardView) {
     const points = view.particles;
     if (!points || !view.layout) return;
@@ -1077,7 +952,6 @@ export class MindmapEngine {
     const k = 1 - Math.exp(-dt * 7);
     for (const view of [...this.views.values()]) {
       view.group.position.lerp(view.targetPos, k);
-      view.group.quaternion.slerp(view.targetQuat, k);
       const targetOpacity = view.removing ? 0 : 1;
       view.opacity += (targetOpacity - view.opacity) * Math.min(1, k * 1.4);
       if (view.removing && view.opacity < 0.02) {
@@ -1095,8 +969,6 @@ export class MindmapEngine {
     }
 
     this.grid.position.lerp(this.gridTargetPos, k * 0.8);
-    this.grid.quaternion.slerp(this.gridTargetQuat, k * 0.8);
-    this.updateSpine();
 
     const pulse = this.glows.pulse;
     if (pulse.mesh.visible) {

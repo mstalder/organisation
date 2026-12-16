@@ -27,7 +27,6 @@ import { api, initials, newId, useStored } from "./client";
 import { positionAt, sameTarget, type DragState, type DropTarget } from "./dnd";
 import {
   ChevronDownIcon,
-  CubeIcon,
   ExpandIcon,
   EyeIcon,
   EyeOffIcon,
@@ -46,7 +45,6 @@ import {
   nodeKey,
   selectionKey,
   type CardAction,
-  type Layout3d,
   type MindSelection,
 } from "./mindmap/keys";
 import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
@@ -57,7 +55,7 @@ import { useAppData, type MutationResult } from "./useAppData";
 // three.js nur im Browser laden – das hält das erste Bundle klein.
 const MindmapCanvas = dynamic(() => import("./mindmap/MindmapCanvas"), {
   ssr: false,
-  loading: () => <div className="stage-loading">3D-Ansicht wird geladen …</div>,
+  loading: () => <div className="stage-loading">Mindmap wird geladen …</div>,
 });
 
 type View = "split" | "mindmap" | "board" | "boards";
@@ -177,10 +175,9 @@ function deletedNodeMessage(title: string, linked: Task[], withTasks: boolean) {
 export default function Workspace({ user, initialState }: { user: SessionUser; initialState: AppState }) {
   const { state, mutate, refresh, setLocal, toast, toasts } = useAppData(initialState);
 
-  // Ansicht, Ebenen und 3D-Darstellung merkt sich der Browser.
+  // Ansicht und Ebenen merkt sich der Browser.
   const [storedView, setView] = useStored<View>("ib:view", '"split"');
   const [storedMode, setMode] = useStored<BoardMode>("ib:mode", '"ebenen"');
-  const [storedLayout, setLayout3d] = useStored<Layout3d>("ib:layout3d", '"flat"');
   const [storedHidden, setHiddenIds] = useStored<number[]>("ib:hidden", "[]");
   const [singleId, setSingleId] = useStored<number | null>("ib:single", "null");
   const [storedSplitDir, setSplitDir] = useStored<SplitDir>("ib:splitDir", '"row"');
@@ -194,7 +191,6 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       ? storedSplitSize
       : SPLIT_DEFAULT[splitDir];
   const mode: BoardMode = MODES.some((m) => m.id === storedMode) ? storedMode : "ebenen";
-  const layout3d: Layout3d = storedLayout === "stack" ? "stack" : "flat";
 
   // --- abgeleitete Daten -----------------------------------------------------------------
 
@@ -814,7 +810,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (dragRef.current) finishDrag();
   });
 
-  // Knoten aus der 3D-Szene ziehen (die Szene meldet Start, Bewegung und Ende).
+  // Knoten aus der Mindmap-Szene ziehen (die Szene meldet Start, Bewegung und Ende).
   const onNodeDragStart = useStableCallback((nodeId: number, x: number, y: number) => {
     const node = nodeById.get(nodeId);
     const board = node ? boardById.get(node.boardId) : undefined;
@@ -1239,25 +1235,6 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 </span>
               </div>
               <div className="pane-tools">
-                <div className="seg-group small" role="group" aria-label="Darstellung der Mindmap">
-                  <button
-                    type="button"
-                    className={`seg${layout3d === "flat" ? " on" : ""}`}
-                    aria-pressed={layout3d === "flat"}
-                    onClick={() => setLayout3d("flat")}
-                  >
-                    Flach
-                  </button>
-                  <button
-                    type="button"
-                    className={`seg${layout3d === "stack" ? " on" : ""}`}
-                    aria-pressed={layout3d === "stack"}
-                    onClick={() => setLayout3d("stack")}
-                  >
-                    <CubeIcon size={13} />
-                    3D-Stapel
-                  </button>
-                </div>
                 <button type="button" className="btn btn-sm" onClick={() => mindRef.current?.fitView()} title="Alle Ebenen einpassen">
                   <TargetIcon size={14} />
                   Zentrieren
@@ -1274,7 +1251,6 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 nodes={mindNodes}
                 tasks={mindTasks}
                 collapsed={collapsed}
-                layout={layout3d}
                 highlightKey={highlightKey}
                 selectedKey={selectionKey(activeSelection)}
                 overlayRef={overlayRef}

@@ -3,7 +3,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { Board, MindNode, Task } from "@/lib/types";
 import { MindmapEngine, type EngineCallbacks } from "./engine";
-import type { Layout3d, MindSelection } from "./keys";
+import type { MindSelection } from "./keys";
 
 export interface MindmapHandle {
   pick(clientX: number, clientY: number): MindSelection | null;
@@ -19,7 +19,6 @@ interface Props extends EngineCallbacks {
   tasks: Task[];
   /** Zugeklappte Knoten. */
   collapsed: ReadonlySet<number>;
-  layout: Layout3d;
   highlightKey: string | null;
   selectedKey: string | null;
   overlayRef: RefObject<HTMLDivElement | null>;
@@ -59,8 +58,7 @@ export default function MindmapCanvas(props: Props) {
       return () => note.remove();
     }
     engineRef.current = engine;
-    const { boards, nodes, tasks, collapsed, layout, highlightKey, selectedKey, overlayRef } = propsRef.current;
-    engine.setLayout(layout);
+    const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, overlayRef } = propsRef.current;
     engine.setData({ boards, nodes, tasks, collapsed });
     engine.setHighlight(highlightKey);
     engine.setSelected(selectedKey);
@@ -79,15 +77,11 @@ export default function MindmapCanvas(props: Props) {
     };
   }, []);
 
-  const { boards, nodes, tasks, collapsed, layout, highlightKey, selectedKey } = props;
+  const { boards, nodes, tasks, collapsed, highlightKey, selectedKey } = props;
 
   useEffect(() => {
     engineRef.current?.setData({ boards, nodes, tasks, collapsed });
   }, [boards, nodes, tasks, collapsed]);
-
-  useEffect(() => {
-    engineRef.current?.setLayout(layout);
-  }, [layout]);
 
   useEffect(() => {
     engineRef.current?.setHighlight(highlightKey);

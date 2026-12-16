@@ -213,10 +213,6 @@ body.is-dragging * {
   background: var(--accent);
   color: #fff;
 }
-.seg-group.small .seg {
-  padding: 5px 10px;
-  font-size: 12px;
-}
 .seg-label {
   align-self: center;
   padding: 0 4px 0 8px;

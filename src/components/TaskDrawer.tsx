@@ -438,7 +438,7 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
                 </select>
               </div>
               <span className="mut" style={{ fontSize: 12 }}>
-                Tipp: Du kannst die Karte auch direkt auf einen Knoten in der 3D-Mindmap ziehen.
+                Tipp: Du kannst die Karte auch direkt auf einen Knoten in der Mindmap ziehen.
               </span>
             </>
           )}

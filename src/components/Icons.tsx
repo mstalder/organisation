@@ -171,9 +171,3 @@ export const ArrowRightIcon = (p: IconProps) => (
   </svg>
 );
 
-export const CubeIcon = (p: IconProps) => (
-  <svg {...base(p)}>
-    <path d="M12 2l9 5v10l-9 5-9-5V7z" />
-    <path d="M12 22V12M21 7l-9 5-9-5" />
-  </svg>
-);
