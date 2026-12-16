@@ -13,7 +13,7 @@ import {
   status,
   text,
 } from "@/lib/http";
-import { deleteTask, loadState, updateTask, type TaskPatch } from "@/lib/repo";
+import { boardAccess, deleteTask, loadState, taskAccess, updateTask, type TaskPatch } from "@/lib/repo";
 import type { ChecklistItem } from "@/lib/types";
 
 type Ctx = RouteContext<"/api/tasks/[id]">;
@@ -32,6 +32,7 @@ function checklist(value: unknown): ChecklistItem[] {
 export const PATCH = route<Ctx>(async (req, ctx) => {
   const user = await requireUser();
   const id = await idParam(ctx);
+  await taskAccess(user, id);
   const body = await readJson(req);
   const patch: TaskPatch = {};
   if (has(body, "title")) patch.title = text(body.title, "Titel", { max: 160 });
@@ -43,13 +44,17 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   if (has(body, "nodeId")) patch.nodeId = nullableInteger(body.nodeId, "Mindmap-Knoten");
   if (has(body, "boardId")) patch.boardId = integer(body.boardId, "Board");
   if (has(body, "assigneeId")) patch.assigneeId = nullableInteger(body.assigneeId, "Zuständig");
+  // In ein anderes Board verschieben geht nur, wenn man auch dieses sieht.
+  if (patch.boardId !== undefined) await boardAccess(user, patch.boardId);
 
   const item = await updateTask(id, patch, user.id);
-  return Response.json({ item, state: await loadState() });
+  return Response.json({ item, state: await loadState(user) });
 });
 
 export const DELETE = route<Ctx>(async (_req, ctx) => {
-  await requireUser();
-  await deleteTask(await idParam(ctx));
-  return Response.json({ state: await loadState() });
+  const user = await requireUser();
+  const id = await idParam(ctx);
+  await taskAccess(user, id);
+  await deleteTask(id);
+  return Response.json({ state: await loadState(user) });
 });

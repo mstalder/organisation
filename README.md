@@ -26,6 +26,7 @@ Admins verwalten die Konten im selben Dialog unter «Benutzer»:
 - **Neuer Benutzer:** Benutzername (2 bis 32 Zeichen: a–z, Ziffern, Punkt, Bindestrich, Unterstrich; wird klein geschrieben),
   Anzeigename (optional), Start-Passwort und Rolle. Das Passwort gibt der Admin selbst weiter,
   die App verschickt nichts. Die Person kann es nach dem ersten Login selbst ändern.
+  Neue Benutzer sehen zuerst kein Board: freigeben im Board-Dialog unter «Wer sieht das Board?».
 - **Passwort zurücksetzen,** wenn jemand sein Passwort vergessen hat.
 - **Letzte Logins:** Jede Zeile zeigt den letzten Login. «Letzte Logins» klappt die letzten 10 Anmeldungen
   mit Datum und Uhrzeit auf.
@@ -82,6 +83,11 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   Browser-Vollbild ein; auf dem iPhone bleibt die Adressleiste. Im Portal blendet dieses dabei seine Tab-Leiste aus.
   Beenden mit «Vollbild beenden» oder Esc.
 - **Boards:** Das Kürzel eines Boards hat bis 8 Zeichen (z. B. «WEB-2027») und wird in Grossbuchstaben gespeichert.
+- **Wer sieht ein Board:** Beim Anlegen und Bearbeiten wählt man unter «Wer sieht das Board?» die Benutzer aus
+  (vorausgewählt sind alle). Wer das Board anlegt, sieht es immer; Admins sehen alle Boards.
+  Ändern können das Admins und die Person, die das Board angelegt hat; die übrigen sehen die Auswahl nur.
+  Boards aus der Zeit vor dieser Funktion sehen alle bisherigen Benutzer, ändern können das dort nur Admins.
+  Die Übersicht «Boards» zeigt auf jeder Kachel, wer das Board sieht.
 - **Ebenen:** Die Chips über der Arbeitsfläche blenden Boards ein und aus.
   «Einzeln» zeigt ein Board, «Ebenen» führt alle sichtbaren Boards zusammen, «Gestapelt» zeigt eine Bahn pro Board.
 - **Mindmap:** Die Ebenen liegen flach untereinander. Mausrad bzw. zwei Finger zoomen,
@@ -112,11 +118,11 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   Ein Klick auf den Text oder «Bearbeiten» öffnet den Editor. Er wächst mit dem Text und speichert beim Verlassen,
   Esc oder Cmd+Enter beenden das Bearbeiten. Karten mit Beschreibung zeigen ein Notiz-Symbol.
 - **Zuständig:** Tasks aus der Mindmap («Als Task» oder Knoten ins Board ziehen) gehören der angemeldeten Person.
-  In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl stehen alle registrierten Benutzer.
+  In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Entf löschen, Esc Auswahl aufheben
 
-Alle Benutzer sehen dieselben Boards. Änderungen der anderen Person erscheinen,
+Änderungen der anderen erscheinen,
 sobald das Fenster wieder in den Vordergrund kommt. Es gibt kein Dauer-Polling, damit Neon im Leerlauf schlafen kann.
 
 ## Aufbau
@@ -150,5 +156,7 @@ src/
 - Nach 8 Fehlversuchen ist ein Konto 10 Minuten gesperrt.
 - Schreibende Anfragen prüfen den Origin-Header und verlangen JSON.
 - Es gibt keine offene Registrierung. Neue Konten legen nur Admins an.
+- Boards, die man nicht sieht, liefert der Server gar nicht erst aus; Änderungen daran beantwortet er mit
+  «nicht gefunden» (Prüfung in jeder API-Route, siehe `boardAccess`, `nodeAccess`, `taskAccess` in src/lib/repo.ts).
 - Pro Konto speichert die App die Zeitpunkte der letzten 10 Logins, keine IP-Adressen oder Geräte.
 - Beschreibungen werden als Text dargestellt, nie als HTML. Links öffnen in einem neuen Tab mit `noopener`.

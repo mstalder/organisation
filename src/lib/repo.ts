@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { query, transaction } from "./db";
 import { HttpError } from "./http";
 import {
@@ -6,6 +7,7 @@ import {
   type Board,
   type ChecklistItem,
   type MindNode,
+  type Role,
   type Status,
   type Task,
   type UserInfo,
@@ -15,7 +17,9 @@ import {
 
 const BOARD_JSON = `json_build_object(
   'id', b.id, 'title', b.title, 'letter', b.letter, 'color', b.color, 'position', b.position,
-  'updatedAt', greatest(b.updated_at, (SELECT max(x.updated_at) FROM tasks x WHERE x.board_id = b.id)))`;
+  'updatedAt', greatest(b.updated_at, (SELECT max(x.updated_at) FROM tasks x WHERE x.board_id = b.id)),
+  'createdBy', b.created_by,
+  'memberIds', coalesce((SELECT json_agg(mm.user_id ORDER BY mm.user_id) FROM board_members mm WHERE mm.board_id = b.id), '[]'::json))`;
 
 const NODE_JSON = `json_build_object(
   'id', n.id, 'boardId', n.board_id, 'parentId', n.parent_id, 'title', n.title, 'position', n.position)`;
@@ -25,34 +29,113 @@ const TASK_JSON = `json_build_object(
   'status', t.status, 'position', t.position, 'dueDate', t.due_date, 'checklist', t.checklist,
   'updatedAt', t.updated_at, 'updatedBy', u.display_name, 'assigneeId', t.assignee_id)`;
 
-/** Alle registrierten Benutzer, nur ID und Anzeigename (Auswahl «Zuständig»). */
-const USER_REF_JSON = `json_build_object('id', r.id, 'displayName', r.display_name)`;
+/** Alle registrierten Benutzer, nur ID, Anzeigename und Rolle (Auswahl «Zuständig», wer ein Board sieht). */
+const USER_REF_JSON = `json_build_object('id', r.id, 'displayName', r.display_name, 'role', r.role)`;
 
-export async function loadState(): Promise<AppState> {
-  const { rows } = await query<{ state: AppState }>(`
-    SELECT json_build_object(
-      'boards', coalesce((SELECT json_agg(${BOARD_JSON} ORDER BY b.position, b.id) FROM boards b), '[]'::json),
-      'nodes', coalesce((SELECT json_agg(${NODE_JSON} ORDER BY n.position, n.id) FROM nodes n), '[]'::json),
+/** Wer Daten liest oder ändert: Admins sehen alle Boards, alle anderen nur die, bei denen sie Mitglied sind. */
+export interface Viewer {
+  id: number;
+  role: Role;
+}
+
+/** SQL-Bedingung «das Board `board` ist sichtbar»; admin und user sind Platzhalter wie `$2::boolean`, `$3::int`. */
+function visible(board: string, admin: string, user: string) {
+  return `(${admin} OR EXISTS (SELECT 1 FROM board_members bm WHERE bm.board_id = ${board} AND bm.user_id = ${user}))`;
+}
+
+/** Alles, was der Betrachter sehen darf: seine Boards samt Knoten und Tasks, dazu die Benutzerliste. */
+export async function loadState(viewer: Viewer): Promise<AppState> {
+  const vis = (board: string) => visible(board, "$1::boolean", "$2::int");
+  const { rows } = await query<{ state: AppState }>(
+    `SELECT json_build_object(
+      'boards', coalesce((SELECT json_agg(${BOARD_JSON} ORDER BY b.position, b.id) FROM boards b WHERE ${vis("b.id")}), '[]'::json),
+      'nodes', coalesce((SELECT json_agg(${NODE_JSON} ORDER BY n.position, n.id) FROM nodes n WHERE ${vis("n.board_id")}), '[]'::json),
       'tasks', coalesce((SELECT json_agg(${TASK_JSON} ORDER BY t.position, t.id)
-                           FROM tasks t LEFT JOIN users u ON u.id = t.updated_by), '[]'::json),
+                           FROM tasks t LEFT JOIN users u ON u.id = t.updated_by WHERE ${vis("t.board_id")}), '[]'::json),
       'users', coalesce((SELECT json_agg(${USER_REF_JSON} ORDER BY lower(r.display_name), r.id) FROM users r), '[]'::json)
-    ) AS state`);
+    ) AS state`,
+    [viewer.role === "admin", viewer.id],
+  );
   return rows[0].state;
+}
+
+// --- Zugriff -------------------------------------------------------------------------------
+// Jede Änderung prüft zuerst, ob der Betrachter das betroffene Board sieht. Fremde Boards gelten als
+// «nicht gefunden», damit sich nicht erraten lässt, welche es gibt.
+
+/** Board, das der Betrachter sieht; liefert, wer es angelegt hat (für canManageBoard). */
+export async function boardAccess(viewer: Viewer, boardId: number): Promise<{ createdBy: number | null }> {
+  const { rows } = await query<{ created_by: number | null }>(
+    `SELECT b.created_by FROM boards b WHERE b.id = $1 AND ${visible("b.id", "$2::boolean", "$3::int")}`,
+    [boardId, viewer.role === "admin", viewer.id],
+  );
+  if (!rows[0]) throw new HttpError(404, "Board nicht gefunden");
+  return { createdBy: rows[0].created_by };
+}
+
+export async function nodeAccess(viewer: Viewer, nodeId: number): Promise<void> {
+  const res = await query(`SELECT 1 FROM nodes n WHERE n.id = $1 AND ${visible("n.board_id", "$2::boolean", "$3::int")}`, [
+    nodeId,
+    viewer.role === "admin",
+    viewer.id,
+  ]);
+  if (res.rowCount === 0) throw new HttpError(404, "Knoten nicht gefunden");
+}
+
+export async function taskAccess(viewer: Viewer, taskId: number): Promise<void> {
+  const res = await query(`SELECT 1 FROM tasks t WHERE t.id = $1 AND ${visible("t.board_id", "$2::boolean", "$3::int")}`, [
+    taskId,
+    viewer.role === "admin",
+    viewer.id,
+  ]);
+  if (res.rowCount === 0) throw new HttpError(404, "Task nicht gefunden");
 }
 
 // --- Boards ------------------------------------------------------------------------------
 
-export async function createBoard(input: { title: string; letter: string; color: string }): Promise<Board> {
-  const { rows } = await query<{ item: Board }>(
-    `WITH b AS (
-       INSERT INTO boards (title, letter, color, position)
-       VALUES ($1, $2, $3, coalesce((SELECT max(position) FROM boards), 0) + 1)
-       RETURNING *
-     )
-     SELECT ${BOARD_JSON} AS item FROM b`,
-    [input.title, input.letter, input.color],
+/** Legt fest, wer ein Board sieht (unbekannte IDs werden übergangen). */
+async function writeMembers(client: PoolClient, boardId: number, userIds: number[]) {
+  const ids = [...new Set(userIds)];
+  await client.query("DELETE FROM board_members WHERE board_id = $1 AND NOT (user_id = ANY($2::int[]))", [boardId, ids]);
+  await client.query(
+    `INSERT INTO board_members (board_id, user_id)
+     SELECT $1, u.id FROM users u WHERE u.id = ANY($2::int[])
+     ON CONFLICT DO NOTHING`,
+    [boardId, ids],
   );
-  return rows[0].item;
+}
+
+/** Neues Board; wer es anlegt, sieht es immer. */
+export async function createBoard(
+  input: { title: string; letter: string; color: string },
+  creatorId: number,
+  memberIds: number[],
+): Promise<Board> {
+  return transaction(async (client) => {
+    const res = await client.query<{ id: number }>(
+      `INSERT INTO boards (title, letter, color, position, created_by)
+       VALUES ($1, $2, $3, coalesce((SELECT max(position) FROM boards), 0) + 1, $4)
+       RETURNING id`,
+      [input.title, input.letter, input.color, creatorId],
+    );
+    const id = res.rows[0].id;
+    await writeMembers(client, id, [...memberIds, creatorId]);
+    const { rows } = await client.query<{ item: Board }>(`SELECT ${BOARD_JSON} AS item FROM boards b WHERE b.id = $1`, [id]);
+    return rows[0].item;
+  });
+}
+
+/** Wer das Board sieht. Die Person, die es angelegt hat, bleibt immer dabei. */
+export async function setBoardMembers(boardId: number, memberIds: number[]): Promise<void> {
+  await transaction(async (client) => {
+    const { rows } = await client.query<{ created_by: number | null }>(
+      "SELECT created_by FROM boards WHERE id = $1 FOR UPDATE",
+      [boardId],
+    );
+    if (!rows[0]) throw new HttpError(404, "Board nicht gefunden");
+    const creator = rows[0].created_by;
+    await writeMembers(client, boardId, creator === null ? memberIds : [...memberIds, creator]);
+  });
 }
 
 export async function updateBoard(

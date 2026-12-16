@@ -6,7 +6,7 @@ import { loadState } from "@/lib/repo";
 export default async function Home() {
   const user = await getSessionUser();
   if (!user) redirect("/login");
-  const state = await loadState();
+  const state = await loadState(user);
   return (
     <Workspace
       user={{ id: user.id, username: user.username, displayName: user.displayName, role: user.role }}

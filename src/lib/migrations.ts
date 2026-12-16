@@ -94,6 +94,21 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS assignee_id integer REFERENCES users(
 CREATE INDEX IF NOT EXISTS tasks_assignee_idx ON tasks (assignee_id);
 `;
 
+// Sichtbarkeit pro Board: Nur Mitglieder (und alle Admins) sehen ein Board. Bisher sahen alle alles,
+// deshalb bleiben bestehende Boards für alle bisherigen Benutzer sichtbar.
+const SCHEMA_V5 = `
+ALTER TABLE boards ADD COLUMN IF NOT EXISTS created_by integer REFERENCES users(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS board_members (
+  board_id integer NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (board_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS board_members_user_idx ON board_members (user_id);
+INSERT INTO board_members (board_id, user_id)
+  SELECT b.id, u.id FROM boards b CROSS JOIN users u
+  ON CONFLICT DO NOTHING;
+`;
+
 // Start-Logins. Gespeichert werden nur scrypt-Hashes, keine Klartext-Passwörter.
 // Nach dem ersten Login das Passwort unter "Konto" ändern.
 const SEED_USERS = [
@@ -290,6 +305,7 @@ const MIGRATIONS: Migration[] = [
   { version: 2, name: "seed-users-and-demo", up: seed },
   { version: 3, name: "login-history", up: async (client) => void (await client.query(SCHEMA_V3)) },
   { version: 4, name: "task-assignee", up: async (client) => void (await client.query(SCHEMA_V4)) },
+  { version: 5, name: "board-members", up: async (client) => void (await client.query(SCHEMA_V5)) },
 ];
 
 const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));

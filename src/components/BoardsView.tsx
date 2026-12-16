@@ -1,11 +1,12 @@
 "use client";
 
-import { STATUSES, STATUS_META, type Board, type MindNode, type Task } from "@/lib/types";
+import { STATUSES, STATUS_META, type Board, type MindNode, type Task, type UserRef } from "@/lib/types";
 import { formatDue, isOverdue, relativeTime } from "./client";
-import { LayersIcon, LinkIcon, PencilIcon, PlusIcon, StackIcon } from "./Icons";
+import { LayersIcon, LinkIcon, PencilIcon, PlusIcon, StackIcon, UsersIcon } from "./Icons";
 
 interface Props {
   boards: Board[];
+  users: UserRef[];
   nodes: MindNode[];
   tasks: Task[];
   hidden: Set<number>;
@@ -19,8 +20,17 @@ interface Props {
   onShowLayered(): void;
 }
 
+/** Wer ein Board sieht, in Worten (Admins sehen alle Boards und zählen nicht mit). */
+function audience(board: Board, users: UserRef[]) {
+  const people = users.filter((u) => u.role !== "admin");
+  const members = people.filter((u) => board.memberIds.includes(u.id));
+  if (people.length > 0 && members.length === people.length) return "Sichtbar für alle";
+  if (members.length === 0) return "Nur für Admins sichtbar";
+  return `Sichtbar für ${members.map((u) => u.displayName).join(", ")}`;
+}
+
 export default function BoardsView(props: Props) {
-  const { boards, tasks, nodes, hidden } = props;
+  const { boards, tasks, nodes, hidden, users } = props;
   const visibleCount = boards.filter((b) => !hidden.has(b.id)).length;
   const boardById = new Map(boards.map((b) => [b.id, b]));
   const upcoming = tasks
@@ -71,6 +81,10 @@ export default function BoardsView(props: Props) {
               </div>
               <span className="mut">
                 {own.length} {own.length === 1 ? "Task" : "Tasks"} · zuletzt {relativeTime(board.updatedAt)}
+              </span>
+              <span className="mut tile-audience">
+                <UsersIcon size={14} />
+                {audience(board, users)}
               </span>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div className="bar" aria-hidden="true">

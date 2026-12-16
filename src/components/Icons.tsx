@@ -158,6 +158,19 @@ export const ExpandIcon = (p: IconProps) => (
   </svg>
 );
 
+export const CheckIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M5 12.5l4.5 4.5L19 7.5" />
+  </svg>
+);
+
+export const UsersIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.2A6.5 6.5 0 0 1 21.5 20" />
+  </svg>
+);
+
 export const ShrinkIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M14 4v6h6M10 20v-6H4M14 10l7-7M3 21l7-7" />

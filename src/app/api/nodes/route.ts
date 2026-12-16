@@ -1,13 +1,15 @@
 import { integer, nullableInteger, readJson, requireUser, route, text } from "@/lib/http";
-import { createNode, loadState } from "@/lib/repo";
+import { boardAccess, createNode, loadState } from "@/lib/repo";
 
 export const POST = route(async (req) => {
-  await requireUser();
+  const user = await requireUser();
   const body = await readJson(req);
+  const boardId = integer(body.boardId, "Board");
+  await boardAccess(user, boardId);
   const item = await createNode({
-    boardId: integer(body.boardId, "Board"),
+    boardId,
     parentId: nullableInteger(body.parentId ?? null, "Übergeordneter Knoten"),
     title: text(body.title, "Titel", { max: 120 }),
   });
-  return Response.json({ item, state: await loadState() }, { status: 201 });
+  return Response.json({ item, state: await loadState(user) }, { status: 201 });
 });

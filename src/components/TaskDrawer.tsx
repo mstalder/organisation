@@ -61,6 +61,10 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
   const [newItem, setNewItem] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const board = boards.find((b) => b.id === task.boardId);
+  // Zuständig sein kann, wer das Board sieht (Admins sehen alle); eine bisherige Zuweisung bleibt wählbar.
+  const assignable = users.filter(
+    (u) => u.role === "admin" || u.id === task.assigneeId || (board?.memberIds.includes(u.id) ?? true),
+  );
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(titleRef, title, true);
@@ -262,7 +266,7 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
             onChange={(e) => cb.onPatch({ assigneeId: e.target.value ? Number(e.target.value) : null })}
           >
             <option value="">Nicht zugewiesen</option>
-            {users.map((u) => (
+            {assignable.map((u) => (
               <option key={u.id} value={u.id}>
                 {u.displayName}
                 {u.id === meId ? " (du)" : ""}

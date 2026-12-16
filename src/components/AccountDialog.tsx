@@ -187,7 +187,9 @@ function AdminUsers({ selfId, onUsersChanged }: { selfId: number; onUsersChanged
           onCreated={(list, username) => {
             setUsers(list);
             setAdding(false);
-            setCreated(`Benutzer «${username}» ist angelegt. Bitte das Passwort sicher weitergeben.`);
+            setCreated(
+              `Benutzer «${username}» ist angelegt. Bitte das Passwort sicher weitergeben. Boards gibst du im Board-Dialog unter «Wer sieht das Board?» frei.`,
+            );
             onUsersChanged();
           }}
         />

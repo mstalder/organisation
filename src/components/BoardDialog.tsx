@@ -1,24 +1,51 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { BOARD_COLORS, BOARD_LETTER_MAX, type Board } from "@/lib/types";
+import { BOARD_COLORS, BOARD_LETTER_MAX, canManageBoard, type Board, type SessionUser, type UserRef } from "@/lib/types";
+import { initials } from "./client";
+import { CheckIcon } from "./Icons";
+
+export interface BoardValues {
+  title: string;
+  letter: string;
+  color: string;
+  /** Wer das Board sieht; fehlt, wenn man das nicht ändern darf. */
+  memberIds?: number[];
+}
 
 interface Props {
   board: Board | null;
   usedColors: string[];
+  users: UserRef[];
+  me: SessionUser;
   onClose(): void;
-  onSave(values: { title: string; letter: string; color: string }): void;
+  onSave(values: BoardValues): void;
   onDelete(): void;
   taskCount: number;
 }
 
-export default function BoardDialog({ board, usedColors, onClose, onSave, onDelete, taskCount }: Props) {
+export default function BoardDialog({ board, usedColors, users, me, onClose, onSave, onDelete, taskCount }: Props) {
   const firstFree = BOARD_COLORS.find((c) => !usedColors.includes(c)) ?? BOARD_COLORS[0];
   const [title, setTitle] = useState(board?.title ?? "");
   const [letter, setLetter] = useState(board?.letter ?? "");
   const [letterTouched, setLetterTouched] = useState(Boolean(board));
   const [color, setColor] = useState(board?.color ?? firstFree);
   const [confirm, setConfirm] = useState(false);
+
+  // Sichtbarkeit: Ein neues Board sehen zunächst alle; wer es anlegt, bleibt immer dabei.
+  // Admins sehen ohnehin alle Boards und stehen deshalb nicht in der Auswahl.
+  const canManage = board ? canManageBoard(me, board) : true;
+  const creatorId = board ? board.createdBy : me.id;
+  const [members, setMembers] = useState(() => new Set(board ? board.memberIds : users.map((u) => u.id)));
+  const people = users.filter((u) => u.role !== "admin");
+  const admins = users.filter((u) => u.role === "admin");
+  const toggleMember = (id: number) =>
+    setMembers((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -34,7 +61,9 @@ export default function BoardDialog({ board, usedColors, onClose, onSave, onDele
     e.preventDefault();
     const t = title.trim();
     if (!t) return;
-    onSave({ title: t, letter: (shownLetter.trim() || t[0]).toUpperCase().slice(0, BOARD_LETTER_MAX), color });
+    const values: BoardValues = { title: t, letter: (shownLetter.trim() || t[0]).toUpperCase().slice(0, BOARD_LETTER_MAX), color };
+    if (canManage) values.memberIds = [...members];
+    onSave(values);
   };
 
   return (
@@ -99,6 +128,43 @@ export default function BoardDialog({ board, usedColors, onClose, onSave, onDele
                 />
               ))}
             </div>
+          </div>
+          <div className="field">
+            <span className="label" id="board-members-label">
+              Wer sieht das Board?
+            </span>
+            {people.length > 0 ? (
+              <div className="member-row" role="group" aria-labelledby="board-members-label">
+                {people.map((u) => {
+                  const locked = u.id === creatorId;
+                  const on = locked || members.has(u.id);
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      className="chip member-chip"
+                      aria-pressed={on}
+                      disabled={!canManage || locked}
+                      title={locked ? "Hat das Board angelegt und sieht es immer" : undefined}
+                      onClick={() => toggleMember(u.id)}
+                    >
+                      <span className="avatar" aria-hidden="true">
+                        {initials(u.displayName)}
+                      </span>
+                      {u.displayName}
+                      {u.id === me.id ? " (du)" : ""}
+                      {on && <CheckIcon size={14} />}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="mut">Es gibt noch keine Benutzer ohne Admin-Rechte.</span>
+            )}
+            <span className="mut member-note">
+              {admins.length > 0 && <>Admins sehen alle Boards ({admins.map((a) => a.displayName).join(", ")}). </>}
+              {!canManage && "Ändern können das nur Admins und wer das Board angelegt hat."}
+            </span>
           </div>
           <div className="modal-actions" style={{ justifyContent: "space-between" }}>
             <div>

@@ -146,6 +146,12 @@ export function letter(value: unknown): string {
   return t.toUpperCase();
 }
 
+/** Liste von Benutzer-IDs (z. B. wer ein Board sieht). */
+export function userIds(value: unknown): number[] {
+  if (!Array.isArray(value) || value.length > 500) throw new HttpError(400, "Benutzerliste ist ungültig");
+  return [...new Set(value.map((id) => integer(id, "Benutzer")))];
+}
+
 export function has(body: Record<string, unknown>, key: string) {
   return Object.prototype.hasOwnProperty.call(body, key);
 }

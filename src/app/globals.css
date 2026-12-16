@@ -572,6 +572,42 @@ select.input {
 .chip[aria-pressed="false"] .sq {
   opacity: 0.45;
 }
+/* Wer sieht das Board? (Board-Dialog) */
+.member-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.member-chip {
+  padding-left: 6px;
+}
+.member-chip .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+.member-chip[aria-pressed="false"] .avatar {
+  opacity: 0.45;
+}
+.member-chip svg {
+  color: var(--accent-text);
+}
+.member-chip:disabled {
+  cursor: default;
+}
+.member-chip:disabled:not([aria-pressed="true"]) {
+  opacity: 0.6;
+}
+.member-note {
+  font-size: 12px;
+}
+.tile-audience {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin-top: -6px;
+}
 .chip.add {
   border-style: dashed;
   background: transparent;

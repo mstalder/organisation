@@ -31,6 +31,10 @@ export interface Board {
   color: string;
   position: number;
   updatedAt: string;
+  /** Wer das Board angelegt hat (users.id); null bei Boards aus der Zeit vor den Berechtigungen. */
+  createdBy: number | null;
+  /** Wer das Board sieht. Admins sehen unabhängig davon alle Boards. */
+  memberIds: number[];
 }
 
 /** Knoten einer Mindmap. parentId = null heisst: hängt direkt am Board (Wurzel). */
@@ -68,6 +72,7 @@ export interface Task {
 export interface UserRef {
   id: number;
   displayName: string;
+  role: Role;
 }
 
 export interface AppState {
@@ -103,6 +108,11 @@ export const LOGIN_HISTORY = 10;
 
 /** Benutzername: 2–32 Zeichen, Kleinbuchstaben a–z, Ziffern, Punkt, Bindestrich, Unterstrich. */
 export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+
+/** Wer festlegen darf, welche Benutzer ein Board sehen: Admins und die Person, die es angelegt hat. */
+export function canManageBoard(user: { id: number; role: Role }, board: Pick<Board, "createdBy">) {
+  return user.role === "admin" || board.createdBy === user.id;
+}
 
 export function isStatus(value: unknown): value is Status {
   return typeof value === "string" && (STATUSES as readonly string[]).includes(value);

@@ -21,7 +21,7 @@ import {
   type Task,
 } from "@/lib/types";
 import AccountDialog from "./AccountDialog";
-import BoardDialog from "./BoardDialog";
+import BoardDialog, { type BoardValues } from "./BoardDialog";
 import BoardsView from "./BoardsView";
 import { api, initials, newId, useStored } from "./client";
 import { positionAt, sameTarget, type DragState, type DropTarget } from "./dnd";
@@ -63,7 +63,6 @@ const MindmapCanvas = dynamic(() => import("./mindmap/MindmapCanvas"), {
 type View = "split" | "mindmap" | "board" | "boards";
 type NodeDrag = Extract<DragState, { kind: "node" }>;
 type TaskDrag = Extract<DragState, { kind: "task" }>;
-type BoardValues = { title: string; letter: string; color: string };
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "boards", label: "Boards" },
@@ -580,9 +579,13 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const temp = nextTempId();
     const board: Board = {
       id: temp,
-      ...values,
+      title: values.title,
+      letter: values.letter,
+      color: values.color,
       position: Math.max(0, ...state.boards.map((b) => b.position)) + 1,
       updatedAt: new Date().toISOString(),
+      createdBy: user.id,
+      memberIds: [...new Set([...(values.memberIds ?? []), user.id])],
     };
     if (mode === "einzeln") setSingleId(temp);
     void mutate<Board>(
@@ -1137,6 +1140,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
         {view === "boards" && (
           <BoardsView
             boards={boards}
+            users={state.users}
             nodes={state.nodes}
             tasks={state.tasks}
             hidden={hidden}
@@ -1408,6 +1412,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           key={boardDialog.boardId ?? "new"}
           board={dialogBoard}
           usedColors={boards.filter((b) => b.id !== boardDialog.boardId).map((b) => b.color)}
+          users={state.users}
+          me={user}
           taskCount={dialogBoard ? state.tasks.filter((t) => t.boardId === dialogBoard.id).length : 0}
           onClose={closeBoardDialog}
           onSave={(values) => saveBoard(boardDialog.boardId, values)}
