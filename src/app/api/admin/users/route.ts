@@ -1,7 +1,7 @@
 import { createUser } from "@/lib/auth";
 import { HttpError, has, readJson, requireAdmin, route, text } from "@/lib/http";
 import { listUsers } from "@/lib/repo";
-import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN, type Role } from "@/lib/types";
+import { USERNAME_PATTERN, type Role } from "@/lib/types";
 
 export const GET = route(async () => {
   await requireAdmin();
@@ -25,9 +25,7 @@ export const POST = route(async (req) => {
   if (has(body, "role") && body.role !== "admin" && body.role !== "user") throw new HttpError(400, "Rolle ist ungültig");
   const role: Role = body.role === "admin" ? "admin" : "user";
   const password = typeof body.password === "string" ? body.password : "";
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    throw new HttpError(400, `Das Passwort braucht mindestens ${MIN_PASSWORD_LENGTH} Zeichen.`);
-  }
+  if (!password) throw new HttpError(400, "Bitte ein Passwort eingeben.");
   if (password.length > 200) throw new HttpError(400, "Das Passwort ist zu lang.");
 
   try {

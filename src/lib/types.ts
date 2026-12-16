@@ -98,8 +98,6 @@ export interface UserInfo {
   recentLogins: string[];
 }
 
-export const MIN_PASSWORD_LENGTH = 8;
-
 /** So viele Logins pro Benutzer bleiben im Verlauf (Admin-Ansicht «Letzte Logins»). */
 export const LOGIN_HISTORY = 10;
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN, type Role, type SessionUser, type UserInfo } from "@/lib/types";
+import { USERNAME_PATTERN, type Role, type SessionUser, type UserInfo } from "@/lib/types";
 import { api, relativeTime } from "./client";
 import { CloseIcon, PlusIcon } from "./Icons";
 
@@ -61,7 +61,7 @@ function ChangePassword() {
     e.preventDefault();
     setError(null);
     setOk(false);
-    if (next.length < MIN_PASSWORD_LENGTH) return setError(`Mindestens ${MIN_PASSWORD_LENGTH} Zeichen.`);
+    if (!next) return setError("Bitte ein neues Passwort eingeben.");
     if (next !== repeat) return setError("Die beiden neuen Passwörter stimmen nicht überein.");
     setBusy(true);
     try {
@@ -105,7 +105,6 @@ function ChangePassword() {
             className="input"
             type="password"
             autoComplete="new-password"
-            minLength={MIN_PASSWORD_LENGTH}
             value={next}
             onChange={(e) => setNext(e.target.value)}
             required
@@ -127,7 +126,7 @@ function ChangePassword() {
         </div>
       </div>
       <span className="mut" style={{ fontSize: 12 }}>
-        Mindestens {MIN_PASSWORD_LENGTH} Zeichen. Andere angemeldete Geräte werden dabei abgemeldet.
+        Andere angemeldete Geräte werden dabei abgemeldet.
       </span>
       {error && (
         <div className="form-error" role="alert">
@@ -223,7 +222,7 @@ function NewUserForm({ onCreated, onCancel }: { onCreated(users: UserInfo[], use
     if (!USERNAME_PATTERN.test(name)) {
       return setError("Benutzername: 2 bis 32 Zeichen, nur a–z, Ziffern, Punkt, Bindestrich oder Unterstrich.");
     }
-    if (password.length < MIN_PASSWORD_LENGTH) return setError(`Das Passwort braucht mindestens ${MIN_PASSWORD_LENGTH} Zeichen.`);
+    if (!password) return setError("Bitte ein Passwort eingeben.");
     setBusy(true);
     setError(null);
     try {
@@ -289,7 +288,6 @@ function NewUserForm({ onCreated, onCancel }: { onCreated(users: UserInfo[], use
             className="input"
             type="password"
             autoComplete="new-password"
-            minLength={MIN_PASSWORD_LENGTH}
             maxLength={200}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -307,8 +305,8 @@ function NewUserForm({ onCreated, onCancel }: { onCreated(users: UserInfo[], use
         </div>
       </div>
       <span className="mut" style={{ fontSize: 12 }}>
-        Benutzername in Kleinbuchstaben (a–z, Ziffern, . _ -). Passwort mindestens {MIN_PASSWORD_LENGTH} Zeichen; die
-        Person kann es nach dem ersten Login unter «Konto» selbst ändern.
+        Benutzername in Kleinbuchstaben (a–z, Ziffern, . _ -). Die Person kann das Passwort
+        nach dem ersten Login unter «Konto» selbst ändern.
       </span>
       {error && (
         <div className="form-error" role="alert">
@@ -349,7 +347,7 @@ function UserRow({ user, isSelf }: { user: UserInfo; isSelf: boolean }) {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (pw.length < MIN_PASSWORD_LENGTH) return setMsg({ ok: false, text: `Mindestens ${MIN_PASSWORD_LENGTH} Zeichen.` });
+    if (!pw) return setMsg({ ok: false, text: "Bitte ein neues Passwort eingeben." });
     setBusy(true);
     setMsg(null);
     try {
@@ -404,7 +402,7 @@ function UserRow({ user, isSelf }: { user: UserInfo; isSelf: boolean }) {
             className="input"
             type="password"
             autoComplete="new-password"
-            placeholder={`Neues Passwort (min. ${MIN_PASSWORD_LENGTH})`}
+            placeholder="Neues Passwort"
             value={pw}
             autoFocus
             onChange={(e) => setPw(e.target.value)}

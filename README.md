@@ -19,12 +19,12 @@ Beim ersten Start werden zwei Konten angelegt:
 
 Die Start-Passwörter sind als scrypt-Hash in [src/lib/migrations.ts](src/lib/migrations.ts) hinterlegt.
 **Nach der ersten Anmeldung bitte ändern:** Klick auf den eigenen Namen oben rechts → «Passwort ändern».
-Neue Passwörter brauchen mindestens 8 Zeichen. Beim Wechsel werden andere angemeldete Geräte abgemeldet.
+Für Passwörter gibt es keine Mindestlänge (nur leer geht nicht). Beim Wechsel werden andere angemeldete Geräte abgemeldet.
 
 Admins verwalten die Konten im selben Dialog unter «Benutzer»:
 
 - **Neuer Benutzer:** Benutzername (2 bis 32 Zeichen: a–z, Ziffern, Punkt, Bindestrich, Unterstrich; wird klein geschrieben),
-  Anzeigename (optional), Start-Passwort (mindestens 8 Zeichen) und Rolle. Das Passwort gibt der Admin selbst weiter,
+  Anzeigename (optional), Start-Passwort und Rolle. Das Passwort gibt der Admin selbst weiter,
   die App verschickt nichts. Die Person kann es nach dem ersten Login selbst ändern.
 - **Passwort zurücksetzen,** wenn jemand sein Passwort vergessen hat.
 - **Letzte Logins:** Jede Zeile zeigt den letzten Login. «Letzte Logins» klappt die letzten 10 Anmeldungen
