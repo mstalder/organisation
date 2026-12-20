@@ -13,6 +13,9 @@ export const STATUS_META: Record<Status, { label: string; color: string }> = {
 /** Höchstlänge des Board-Kürzels. */
 export const BOARD_LETTER_MAX = 8;
 
+/** Höchstlänge einer Task-Beschreibung, samt Formatierungs-Markierungen (siehe lib/richtext.ts). */
+export const DESCRIPTION_MAX = 10000;
+
 export const BOARD_COLORS = [
   "#C084FC",
   "#22D3EE",

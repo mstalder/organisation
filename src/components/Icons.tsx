@@ -83,6 +83,14 @@ export const ChevronDownIcon = (p: IconProps) => (
   </svg>
 );
 
+/** «Normal»: Formatierung entfernen (T mit kleinem x). */
+export const ClearFormatIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M4 5h12M10 5v14" />
+    <path d="M15 14l5 5M20 14l-5 5" />
+  </svg>
+);
+
 export const ChevronLeftIcon = (p: IconProps) => (
   <svg {...base({ size: 14, ...p })}>
     <path d="M15 6l-6 6 6 6" />

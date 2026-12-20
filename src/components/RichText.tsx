@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
+import { BULLET, COLOR_HEX, NUMBERED, parseInline } from "@/lib/richtext";
 
 // Zeigt Freitext gut lesbar an, so wie er geschrieben wurde:
 // - Absätze und Zeilenumbrüche bleiben erhalten,
 // - Zeilen mit «- », «* », «• » oder «– » werden zur Aufzählung, «1. » oder «1) » zur nummerierten Liste,
+// - **fett**, *kursiv*, __unterstrichen__ und {rot:Farben} werden formatiert (Format: lib/richtext.ts),
 // - Web-Adressen (https://…, www.…) werden zu Links, die in einem neuen Tab öffnen.
 // Aus dem Text wird nie HTML erzeugt (kein dangerouslySetInnerHTML).
 
@@ -11,8 +13,6 @@ type Block =
   | { kind: "ul"; items: string[] }
   | { kind: "ol"; start: number; items: string[] };
 
-const BULLET = /^\s*[-*•–]\s+(.*)$/;
-const NUMBERED = /^\s*(\d{1,3})[.)]\s+(.*)$/;
 const URL = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi;
 
 export function parseBlocks(text: string): Block[] {
@@ -71,12 +71,29 @@ function linkify(text: string): ReactNode[] {
   return out;
 }
 
+/** Formatiert einen Absatz oder Listenpunkt; Markierungen gelten je Zeile. */
+function formatted(text: string): ReactNode[] {
+  return text.split("\n").map((line, i) => (
+    <Fragment key={i}>
+      {i > 0 && "\n"}
+      {parseInline(line).map((run, j) => {
+        let node: ReactNode = linkify(run.text);
+        if (run.u) node = <u>{node}</u>;
+        if (run.i) node = <em>{node}</em>;
+        if (run.b) node = <strong>{node}</strong>;
+        if (run.color) node = <span style={{ color: COLOR_HEX[run.color] }}>{node}</span>;
+        return <Fragment key={j}>{node}</Fragment>;
+      })}
+    </Fragment>
+  ));
+}
+
 export default function RichText({ text }: { text: string }) {
   return (
     <div className="rich-text">
       {parseBlocks(text).map((block, i) => {
-        if (block.kind === "p") return <p key={i}>{linkify(block.text)}</p>;
-        const items = block.items.map((item, j) => <li key={j}>{linkify(item)}</li>);
+        if (block.kind === "p") return <p key={i}>{formatted(block.text)}</p>;
+        const items = block.items.map((item, j) => <li key={j}>{formatted(item)}</li>);
         return block.kind === "ul" ? (
           <ul key={i}>{items}</ul>
         ) : (

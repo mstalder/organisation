@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { STATUSES, STATUS_META, type Board, type ChecklistItem, type MindNode, type Task, type UserRef } from "@/lib/types";
 import { newId, relativeTime } from "./client";
+import DescriptionEditor from "./DescriptionEditor";
 import { CloseIcon, LinkIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
 import RichText from "./RichText";
 
@@ -66,17 +67,7 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
     (u) => u.role === "admin" || u.id === task.assigneeId || (board?.memberIds.includes(u.id) ?? true),
   );
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  const descRef = useRef<HTMLTextAreaElement>(null);
   useAutoGrow(titleRef, title, true);
-  useAutoGrow(descRef, description, editingDesc);
-
-  // Bearbeiten beginnt: Fokus ins Textfeld, Cursor ans Ende, ohne dass die Ansicht springt.
-  useEffect(() => {
-    const el = descRef.current;
-    if (!editingDesc || !el) return;
-    el.focus({ preventScroll: true });
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, [editingDesc]);
 
   const onDescriptionClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("a")) return; // Links öffnen sich normal
@@ -166,9 +157,9 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
 
         <div className="field">
           <div className="field-head">
-            <label className="label" htmlFor="task-desc">
+            <span className="label" id="task-desc-label">
               Beschreibung
-            </label>
+            </span>
             {!editingDesc && description.trim() && (
               <button type="button" className="linklike field-action" onClick={() => setEditingDesc(true)}>
                 <PencilIcon size={13} />
@@ -177,40 +168,16 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
             )}
           </div>
           {editingDesc ? (
-            <>
-              <textarea
-                ref={descRef}
-                id="task-desc"
-                className="input desc-editor"
-                maxLength={5000}
-                placeholder="Worum geht es? Details, Gedanken, Links …"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                onBlur={() => {
-                  saveDescription();
-                  setEditingDesc(false);
-                }}
-                onKeyDown={(e) => {
-                  // Esc bzw. Cmd/Ctrl+Enter beenden nur das Bearbeiten, nicht die ganze Ansicht.
-                  if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.currentTarget.blur();
-                  }
-                }}
-              />
-              <div className="desc-hint">
-                <span>Wird automatisch gespeichert. Zeilen mit «- » werden zur Liste, Links sind anklickbar.</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => descRef.current?.blur()}
-                >
-                  Fertig
-                </button>
-              </div>
-            </>
+            <DescriptionEditor
+              value={description}
+              labelId="task-desc-label"
+              placeholder="Worum geht es? Details, Gedanken, Links …"
+              onChange={setDescription}
+              onDone={() => {
+                saveDescription();
+                setEditingDesc(false);
+              }}
+            />
           ) : description.trim() ? (
             <div className="desc-view" onClick={onDescriptionClick}>
               <RichText text={description} />

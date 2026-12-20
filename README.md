@@ -117,6 +117,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   Zeilen mit «- » werden zu Aufzählungen, «1. » zu nummerierten Listen, Links sind anklickbar.
   Ein Klick auf den Text oder «Bearbeiten» öffnet den Editor. Er wächst mit dem Text und speichert beim Verlassen,
   Esc oder Cmd+Enter beenden das Bearbeiten. Karten mit Beschreibung zeigen ein Notiz-Symbol.
+  Die Leiste über dem Text formatiert die Markierung fett, kursiv, unterstrichen oder in einer von sechs Farben,
+  «Normal» entfernt die Formatierung (Kürzel: Cmd/Strg+B, I, U). Eingefügter Text kommt ohne fremde Formatierung an.
 - **Zuständig:** Tasks aus der Mindmap («Als Task» oder Knoten ins Board ziehen) gehören der angemeldeten Person.
   In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
@@ -137,7 +139,8 @@ src/
     Workspace.tsx            Ansichten, Ebenen, Drag & Drop, Dialoge
     Kanban.tsx               Board-Spalten und Karten
     TaskDrawer.tsx           Task-Details: Beschreibung, Zuständig, Checkliste, Mindmap-Verknüpfung
-    RichText.tsx             Beschreibung als Absätze, Listen und Links (als Text, nie als HTML)
+    RichText.tsx             Beschreibung als Absätze, Listen, Links und Formatierung (nie als HTML)
+    DescriptionEditor.tsx    Beschreibung bearbeiten: Feld mit Leiste für fett, kursiv, unterstrichen, Farbe
     AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
     mindmap/engine.ts        Three.js-Szene (Ebenen, Karten, Kanten, Picking, Kamera)
     mindmap/layout.ts        Baum-Layout einer Mindmap
@@ -147,6 +150,7 @@ src/
     migrations.ts            Schema, Konten und Demo-Daten
     auth.ts, password.ts     Sitzungen (httpOnly-Cookie, in Postgres gespeichert), scrypt-Hashes
     repo.ts                  Datenzugriff
+    richtext.ts              Textformat der Beschreibung: **fett**, *kursiv*, __unterstrichen__, {rot:Farbe}
     http.ts                  Validierung, Fehlerbehandlung, Origin-Prüfung
 ```
 
@@ -159,4 +163,6 @@ src/
 - Boards, die man nicht sieht, liefert der Server gar nicht erst aus; Änderungen daran beantwortet er mit
   «nicht gefunden» (Prüfung in jeder API-Route, siehe `boardAccess`, `nodeAccess`, `taskAccess` in src/lib/repo.ts).
 - Pro Konto speichert die App die Zeitpunkte der letzten 10 Logins, keine IP-Adressen oder Geräte.
-- Beschreibungen werden als Text dargestellt, nie als HTML. Links öffnen in einem neuen Tab mit `noopener`.
+- Beschreibungen werden als Text gespeichert und dargestellt, nie als HTML. Formatierungen stehen als Markierungen
+  im Text; der Editor speichert nur Text und diese Formate, eingefügtes HTML geht verloren. Links öffnen in einem
+  neuen Tab mit `noopener`.
