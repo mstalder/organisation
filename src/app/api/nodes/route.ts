@@ -9,7 +9,7 @@ export const POST = route(async (req) => {
   const item = await createNode({
     boardId,
     parentId: nullableInteger(body.parentId ?? null, "Übergeordneter Knoten"),
-    title: text(body.title, "Titel", { max: 120 }),
+    title: text(body.title, "Titel", { max: 160 }),
   });
   return Response.json({ item, state: await loadState(user) }, { status: 201 });
 });

@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
 import {
+  ArrowDownIcon,
   ArrowRightIcon,
+  ArrowUpIcon,
   CheckSquareIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -35,6 +37,11 @@ interface Props {
   onOpenTask(): void;
   onAddToChecklist(): void;
   onToggleFold(): void;
+  /** Gibt es darüber bzw. darunter einen Geschwisterknoten, mit dem er den Platz tauschen kann? */
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  /** Unter den Geschwistern eins nach oben (-1) bzw. nach unten (1) schieben. */
+  onMove(dir: -1 | 1): void;
   onEditBoard(): void;
   onClose(): void;
 }
@@ -112,7 +119,7 @@ export default function NodeToolbar(props: Props) {
             ref={inputRef}
             autoFocus
             value={value}
-            maxLength={120}
+            maxLength={160}
             placeholder={mode === "add" ? `Neuer Knoten unter «${props.title}»` : "Titel"}
             aria-label={mode === "add" ? "Titel des neuen Knotens" : "Neuer Titel"}
             onChange={(e) => setValue(e.target.value)}
@@ -217,6 +224,30 @@ export default function NodeToolbar(props: Props) {
                   {props.folded ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
                   {props.folded ? `Aufklappen (${props.descendants})` : "Zuklappen"}
                 </button>
+              )}
+              {(props.canMoveUp || props.canMoveDown) && (
+                <>
+                  <button
+                    type="button"
+                    className="tb"
+                    onClick={() => props.onMove(-1)}
+                    disabled={!props.canMoveUp}
+                    aria-label="Nach oben"
+                    title="Nach oben (Alt+↑)"
+                  >
+                    <ArrowUpIcon size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="tb"
+                    onClick={() => props.onMove(1)}
+                    disabled={!props.canMoveDown}
+                    aria-label="Nach unten"
+                    title="Nach unten (Alt+↓)"
+                  >
+                    <ArrowDownIcon size={14} />
+                  </button>
+                </>
               )}
               <span className="tb-sep" />
               <button type="button" className="tb danger" onClick={() => open("delete")} aria-label="Knoten löschen" title="Löschen (Entf)">

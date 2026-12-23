@@ -5,7 +5,7 @@ import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import type { Board, MindNode, Task } from "@/lib/types";
 import { actionAt, actionLabel, cardActions, layoutBoard, type BoardLayout, type LayoutNode } from "./layout";
-import { nodeKey, rootKey, type CardAction, type MindSelection } from "./keys";
+import { nodeKey, rootKey, type CardAction, type DropZone, type MindSelection } from "./keys";
 import { TextureFactory, cornerRadius, type TexRef } from "./textures";
 
 // WebGL-Szene für die Mindmaps: jede sichtbare Board-Mindmap ist eine Ebene (Glasplatte), die
@@ -71,6 +71,8 @@ interface Glow {
 
 const BG = new THREE.Color("#101017");
 const HIGHLIGHT_EDGE = "#A78BFA";
+/** Farbe des Einfüge-Strichs beim Umsortieren (wie der Leuchtrand eines Ablageziels). */
+const DROP_LINE = "#22D3EE";
 const DRAG_THRESHOLD = 6;
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -135,6 +137,9 @@ export class MindmapEngine {
   private highlightKey: string | null = null;
   private selectedKey: string | null = null;
   private dropKey: string | null = null;
+  private dropZone: DropZone = "into";
+  /** Strich über bzw. unter einer Karte: Hier wird der gezogene Knoten eingereiht. */
+  private insertBar: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private draggingKey: string | null = null;
   private pressed: {
     key: string | null;
@@ -234,6 +239,13 @@ export class MindmapEngine {
       pulse: makeGlow(["#7C3AED", "#3B2E63", "#A78BFA"]),
     };
 
+    this.insertBar = new THREE.Mesh(
+      this.unitPlane,
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(DROP_LINE), transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    this.insertBar.visible = false;
+    this.insertBar.renderOrder = 6;
+
     const canvas = this.renderer.domElement;
     canvas.addEventListener("pointerdown", this.onPointerDown, { capture: true });
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -278,10 +290,12 @@ export class MindmapEngine {
     this.applyEdgeHighlight();
   }
 
-  setDropTarget(key: string | null) {
-    if (key === this.dropKey) return;
+  /** Ziel beim Ziehen: «into» umrandet die Karte, «before»/«after» zeigen einen Strich darüber bzw. darunter. */
+  setDropTarget(key: string | null, zone: DropZone = "into") {
+    if (key === this.dropKey && zone === this.dropZone) return;
     this.dropKey = key;
-    this.placeGlow(this.glows.drop, key);
+    this.dropZone = zone;
+    this.placeDrop();
   }
 
   setOverlay(el: HTMLElement | null) {
@@ -292,6 +306,12 @@ export class MindmapEngine {
   pick(clientX: number, clientY: number): MindSelection | null {
     const card = this.pickCard(clientX, clientY);
     return card ? this.selectionOf(card.node) : null;
+  }
+
+  /** Wie pick, dazu die Höhe des Punkts auf der Karte: 0 = oberer Rand, 1 = unterer Rand. */
+  pickAt(clientX: number, clientY: number): { sel: MindSelection; fy: number } | null {
+    const hit = this.pickHit(clientX, clientY);
+    return hit ? { sel: this.selectionOf(hit.card.node), fy: hit.fy } : null;
   }
 
   focusNode(nodeId: number) {
@@ -341,6 +361,7 @@ export class MindmapEngine {
     for (const v of this.views.values()) this.disposeView(v);
     this.views.clear();
     for (const glow of Object.values(this.glows)) glow.mesh.material.dispose();
+    this.insertBar.material.dispose();
     this.controls.dispose();
     this.grid.geometry.dispose();
     this.grid.material.dispose();
@@ -683,13 +704,33 @@ export class MindmapEngine {
     glow.mesh.visible = true;
   }
 
+  private placeDrop() {
+    const into = this.dropZone === "into";
+    this.placeGlow(this.glows.drop, into ? this.dropKey : null);
+    const bar = this.insertBar;
+    const found = !into && this.dropKey ? this.findCard(this.dropKey) : null;
+    if (!found) {
+      bar.visible = false;
+      bar.removeFromParent();
+      return;
+    }
+    const { view, card } = found;
+    const { x, y, w, h } = card.node;
+    // In der Mitte des Abstands zur Nachbarkarte (der Abstand ist 10 Einheiten).
+    const lineY = this.dropZone === "before" ? y - 5 : y + h + 5;
+    bar.scale.set(w, 3, 1);
+    bar.position.set(x + w / 2, -lineY, 1.7);
+    view.content.add(bar);
+    bar.visible = true;
+  }
+
   private refreshGlows() {
     this.placeGlow(this.glows.selected, this.selectedKey);
     this.placeGlow(
       this.glows.highlight,
       this.highlightKey && this.highlightKey !== this.selectedKey ? this.highlightKey : null,
     );
-    this.placeGlow(this.glows.drop, this.dropKey);
+    this.placeDrop();
     if (performance.now() < this.pulseUntil) this.placeGlow(this.glows.pulse, this.glows.pulse.key);
     this.applyEdgeHighlight();
   }
@@ -731,7 +772,7 @@ export class MindmapEngine {
   }
 
   /** Karte unter dem Punkt und, falls getroffen, das Zeichen darauf. */
-  private pickHit(clientX: number, clientY: number): { card: CardView; action: CardAction | null } | null {
+  private pickHit(clientX: number, clientY: number): { card: CardView; action: CardAction | null; fy: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
     const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
@@ -750,7 +791,7 @@ export class MindmapEngine {
     if (!hit || !card) return null;
     // uv der Ebene: (0,0) unten links – umrechnen in Karten-Pixel mit y nach unten.
     const action = hit.uv ? actionAt(card.node, hit.uv.x * card.node.w, (1 - hit.uv.y) * card.node.h) : null;
-    return { card, action };
+    return { card, action, fy: hit.uv ? 1 - hit.uv.y : 0.5 };
   }
 
   private selectionOf(node: LayoutNode): MindSelection {

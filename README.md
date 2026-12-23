@@ -97,14 +97,19 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   (nicht während einer Eingabe). Wichtig fürs Handy, wo Tabs lange offen bleiben.
 - **Drag & Drop:**
   - Knoten → Spalte: Task anlegen, oder den verknüpften Task verschieben
-  - Knoten → anderer Knoten derselben Mindmap: umhängen
+  - Knoten → anderer Knoten derselben Mindmap: umhängen (auf die Mitte der Karte ziehen)
+  - Knoten → oberer bzw. unterer Rand eines anderen Knotens: davor bzw. danach einreihen, auch in einem anderen Zweig
+    (ein Strich zeigt, wo der Knoten landet)
   - Karte → Spalte: Status oder Reihenfolge ändern; in «Gestapelt» auch das Board wechseln
   - Karte → Knoten: verknüpfen
   - Karte → Wurzel einer Mindmap: neuen Knoten anlegen und verknüpfen
 - **Neuer Knoten:** «+» auf einer Knotenkarte legt einen Unterknoten an. Das «+» unten links oder die Taste N legen ihn
   unter dem gewählten Knoten an, ohne Auswahl direkt am Board.
   Cmd+T geht nicht, weil der Browser diesen Shortcut für neue Tabs reserviert.
-- **Umbenennen:** Ist der Knoten mit einem Task verknüpft, bekommt der Task denselben Namen.
+- **Umbenennen:** Ist der Knoten mit einem Task verknüpft, bekommt der Task denselben Namen. Umgekehrt genauso:
+  Wer den Task in den Details umbenennt (Titel anklicken oder Stift daneben), benennt auch den Knoten um.
+- **Reihenfolge:** Knoten unter demselben Elternknoten lassen sich umsortieren: an den Rand eines anderen Knotens
+  ziehen, «↑»/«↓» in der Knotenleiste oder Alt+↑/↓.
 - **Checkliste:** Unterknoten eines Knotens mit Task zeigen ein Kästchen. Ein Klick darauf (oder «In Checkliste» in der
   Knotenleiste) trägt den Knoten als Checklistenpunkt in diesen Task ein. Das Kästchen wird danach lila, abgehakt grün.
 - **Knoten löschen:** Hängen Tasks am Knoten oder an seinen Unterknoten, fragt die App, ob sie mitgelöscht werden sollen.
@@ -125,7 +130,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Zuständig:** Tasks aus der Mindmap («Als Task» oder Knoten ins Board ziehen) gehören der angemeldeten Person.
   In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
-- **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Entf löschen, Esc Auswahl aufheben
+- **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Alt+↑/↓ verschieben, Entf löschen,
+  Esc Auswahl aufheben
 
 Änderungen der anderen erscheinen,
 sobald das Fenster wieder in den Vordergrund kommt. Es gibt kein Dauer-Polling, damit Neon im Leerlauf schlafen kann.

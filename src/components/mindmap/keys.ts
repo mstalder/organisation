@@ -12,6 +12,9 @@ export type MindSelection =
  */
 export type CardAction = "add" | "check" | "fold";
 
+/** Ablegen auf einer Knotenkarte: darunter einhängen oder als Geschwister davor bzw. danach einreihen. */
+export type DropZone = "into" | "before" | "after";
+
 /** Steht der Knoten schon in der Checkliste des übergeordneten Tasks – und ist er abgehakt? */
 export type ChecklistState = "add" | "open" | "done";
 

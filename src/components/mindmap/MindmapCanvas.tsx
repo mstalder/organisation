@@ -3,14 +3,16 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { Board, MindNode, Task } from "@/lib/types";
 import { MindmapEngine, type EngineCallbacks } from "./engine";
-import type { MindSelection } from "./keys";
+import type { DropZone, MindSelection } from "./keys";
 
 export interface MindmapHandle {
   pick(clientX: number, clientY: number): MindSelection | null;
+  /** Karte unter dem Punkt und wie weit unten auf der Karte er liegt (0 = oben, 1 = unten). */
+  pickAt(clientX: number, clientY: number): { sel: MindSelection; fy: number } | null;
   focusNode(nodeId: number): void;
   focusBoard(boardId: number): void;
   fitView(): void;
-  setDropTarget(key: string | null): void;
+  setDropTarget(key: string | null, zone?: DropZone): void;
 }
 
 interface Props extends EngineCallbacks {
@@ -65,10 +67,11 @@ export default function MindmapCanvas(props: Props) {
     engine.setOverlay(overlayRef.current);
     propsRef.current.onReady({
       pick: (x, y) => engine.pick(x, y),
+      pickAt: (x, y) => engine.pickAt(x, y),
       focusNode: (id) => engine.focusNode(id),
       focusBoard: (id) => engine.focusBoard(id),
       fitView: () => engine.fitView(true),
-      setDropTarget: (key) => engine.setDropTarget(key),
+      setDropTarget: (key, zone) => engine.setDropTarget(key, zone),
     });
     return () => {
       propsRef.current.onReady(null);

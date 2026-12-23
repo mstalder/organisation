@@ -138,22 +138,43 @@ export default function TaskDrawer({ task, boards, nodes, tasks, users, meId, ..
           </button>
         </div>
 
-        <textarea
-          ref={titleRef}
-          className="title-input"
-          rows={1}
-          value={title}
-          maxLength={160}
-          aria-label="Titel"
-          onChange={(e) => setTitle(e.target.value.replace(/\s*\n\s*/g, " "))}
-          onBlur={saveTitle}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.currentTarget.blur();
-            }
-          }}
-        />
+        <div className="title-wrap">
+          <div className="title-row">
+            <textarea
+              ref={titleRef}
+              className="title-input"
+              rows={1}
+              value={title}
+              maxLength={160}
+              aria-label="Titel"
+              title="Zum Umbenennen klicken"
+              onChange={(e) => setTitle(e.target.value.replace(/\s*\n\s*/g, " "))}
+              onBlur={saveTitle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="icon-btn title-edit"
+              aria-label="Titel umbenennen"
+              title="Umbenennen"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                titleRef.current?.focus();
+                titleRef.current?.select();
+              }}
+            >
+              <PencilIcon size={14} />
+            </button>
+          </div>
+          {task.nodeId !== null && (
+            <p className="title-note">Der verknüpfte Knoten in der Mindmap bekommt denselben Namen.</p>
+          )}
+        </div>
 
         <div className="field">
           <div className="field-head">

@@ -874,6 +874,11 @@ html[data-resizing="column"] * {
   background: var(--accent);
   color: #fff;
 }
+.node-toolbar button.tb:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
 .node-toolbar button.tb.danger {
   color: #fca5a5;
 }
@@ -1282,6 +1287,33 @@ html[data-resizing="column"] * {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+}
+/* Titel in den Task-Details: Klick ins Feld oder auf den Stift benennt um. */
+.title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.title-row .title-input {
+  flex: 1;
+  min-width: 0;
+}
+.title-edit {
+  flex: none;
+  margin-top: 1px;
+  background: transparent;
+}
+.title-input:focus + .title-edit {
+  visibility: hidden;
+}
+.title-note {
+  display: none;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.title-wrap:focus-within .title-note {
+  display: block;
 }
 .title-input {
   width: 100%;

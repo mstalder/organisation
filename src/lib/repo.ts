@@ -355,12 +355,24 @@ export async function updateTask(id: number, patch: TaskPatch, userId: number): 
     sets.push(`node_id = CASE WHEN tasks.board_id = ${boardParam} THEN tasks.node_id ELSE NULL END`);
   }
 
+  // Ein verknüpfter Knoten trägt den Namen seines Tasks: beim Umbenennen mitziehen (umgekehrt siehe updateNode).
+  const renameNode =
+    patch.title === undefined
+      ? ""
+      : `,
+     n AS (
+       UPDATE nodes SET title = t.title FROM t
+        WHERE nodes.id = t.node_id AND nodes.title IS DISTINCT FROM t.title
+       RETURNING nodes.board_id
+     ),
+     touch AS (UPDATE boards SET updated_at = now() WHERE id IN (SELECT board_id FROM n))`;
+
   const { rows } = await query<{ item: Task }>(
     `WITH t AS (
        UPDATE tasks SET ${sets.join(", ")}
         WHERE id = $1::int ${nodeCheck}
        RETURNING *
-     )
+     )${renameNode}
      SELECT ${TASK_JSON} AS item FROM t LEFT JOIN users u ON u.id = t.updated_by`,
     values,
   );

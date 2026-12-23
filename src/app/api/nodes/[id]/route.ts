@@ -12,7 +12,7 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   await updateNode(
     id,
     {
-      title: has(body, "title") ? text(body.title, "Titel", { max: 120 }) : undefined,
+      title: has(body, "title") ? text(body.title, "Titel", { max: 160 }) : undefined,
       parentId: has(body, "parentId") ? nullableInteger(body.parentId, "Übergeordneter Knoten") : undefined,
       position: has(body, "position") ? finite(body.position, "Position") : undefined,
     },

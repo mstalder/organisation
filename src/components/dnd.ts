@@ -5,7 +5,8 @@ import type { MindSelection } from "./mindmap/keys";
 
 export type DropTarget =
   | { kind: "column"; status: Status; lane: number | null; index: number }
-  | { kind: "mind"; sel: MindSelection };
+  /** zone: Knoten als Geschwister vor bzw. nach dem Zielknoten einreihen statt darunter einhängen. */
+  | { kind: "mind"; sel: MindSelection; zone?: "before" | "after" };
 
 export type DragState =
   | {

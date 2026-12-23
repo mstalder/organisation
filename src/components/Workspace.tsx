@@ -113,12 +113,33 @@ function descendantIds(nodes: MindNode[], rootId: number): Set<number> {
   return out;
 }
 
+/** Geschwister in der Reihenfolge der Mindmap (so sortiert auch layoutBoard). */
+function siblingsOf(nodes: MindNode[], boardId: number, parentId: number | null) {
+  return nodes
+    .filter((n) => n.boardId === boardId && n.parentId === parentId)
+    .sort((a, b) => a.position - b.position || a.id - b.id);
+}
+
+/** Anteil der Kartenhöhe oben bzw. unten, in dem ein gezogener Knoten davor bzw. danach eingereiht wird. */
+const EDGE_ZONE = 0.3;
+
 function nextSiblingPosition(nodes: MindNode[], boardId: number, parentId: number | null, exclude?: number) {
   let max = 0;
   for (const n of nodes) {
     if (n.boardId === boardId && n.parentId === parentId && n.id !== exclude) max = Math.max(max, n.position);
   }
   return max + 1;
+}
+
+/** Knoten, der nach der Änderung mit dem Task verknüpft ist, mit dem neuen Titel des Tasks. */
+function renameLinkedNode(s: AppState, taskId: number, patch: TaskPatchBody): MindNode[] {
+  const task = s.tasks.find((t) => t.id === taskId);
+  if (!task || patch.title === undefined) return s.nodes;
+  let nodeId = patch.nodeId !== undefined ? patch.nodeId : task.nodeId;
+  // Board gewechselt ohne neue Verknüpfung: der Server löst die alte.
+  if (patch.nodeId === undefined && patch.boardId !== undefined && patch.boardId !== task.boardId) nodeId = null;
+  const title = patch.title;
+  return nodeId === null ? s.nodes : s.nodes.map((n) => (n.id === nodeId ? { ...n, title } : n));
 }
 
 // Temporäre (negative) IDs nach dem Anlegen lokal durch die echten ersetzen.
@@ -386,10 +407,12 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     return temp;
   };
 
+  /** Ändert einen Task; ein neuer Titel gilt auch für den verknüpften Knoten der Mindmap (wie auf dem Server). */
   const patchTask = (id: number, patch: TaskPatchBody) => {
     void mutate<Task>(
       (s) => ({
         ...s,
+        nodes: patch.title === undefined ? s.nodes : renameLinkedNode(s, id, patch),
         tasks: s.tasks.map((t) => {
           if (t.id !== id) return t;
           const next: Task = { ...t, ...patch, ...stamp() };
@@ -496,6 +519,62 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       }),
       () => api<MutationResult<never>>("PATCH", `/api/nodes/${real(id)}`, { parentId: parentId === null ? null : real(parentId) }),
     );
+  };
+
+  /**
+   * Reiht einen Knoten vor bzw. nach einem anderen ein, auch unter einem anderen Elternknoten.
+   * Meist genügt eine Position zwischen den Nachbarn; haben die Nachbarn dieselbe Position, werden alle
+   * Geschwister neu durchnummeriert.
+   */
+  const placeNode = (id: number, targetId: number, zone: "before" | "after") => {
+    const node = nodeById.get(id);
+    const target = nodeById.get(targetId);
+    if (!node || !target || node.id === target.id || node.boardId !== target.boardId) return;
+    const parentId = target.parentId;
+    const order = siblingsOf(state.nodes, target.boardId, parentId).filter((n) => n.id !== id);
+    const index = order.findIndex((n) => n.id === targetId) + (zone === "after" ? 1 : 0);
+    const prev = order[index - 1];
+    const next = order[index];
+    const mid = prev && next ? (prev.position + next.position) / 2 : prev ? prev.position + 1 : next ? next.position - 1 : 1;
+    const positions = new Map<number, number>();
+    if ((!prev || mid > prev.position) && (!next || mid < next.position)) {
+      positions.set(id, mid);
+    } else {
+      const list = [...order];
+      list.splice(index, 0, node);
+      list.forEach((n, i) => {
+        if (n.id === id || n.position !== i + 1) positions.set(n.id, i + 1);
+      });
+    }
+    const reparent = parentId !== node.parentId;
+    void mutate(
+      (s) => ({
+        ...s,
+        nodes: s.nodes.map((n) => {
+          const position = positions.get(n.id);
+          if (position === undefined) return n;
+          return n.id === id ? { ...n, parentId, position } : { ...n, position };
+        }),
+      }),
+      async () => {
+        let res: MutationResult<never> | null = null;
+        for (const [nodeId, position] of positions) {
+          const body =
+            nodeId === id && reparent ? { parentId: parentId === null ? null : real(parentId), position } : { position };
+          res = await api<MutationResult<never>>("PATCH", `/api/nodes/${real(nodeId)}`, body);
+        }
+        return res!;
+      },
+    );
+  };
+
+  /** Knoten unter seinen Geschwistern eins nach oben (-1) bzw. unten (1) schieben. */
+  const moveSibling = (id: number, dir: -1 | 1) => {
+    const node = nodeById.get(id);
+    if (!node) return;
+    const order = siblingsOf(state.nodes, node.boardId, node.parentId);
+    const neighbour = order[order.findIndex((n) => n.id === id) + dir];
+    if (neighbour) placeNode(id, neighbour.id, dir < 0 ? "before" : "after");
   };
 
   /** Löscht einen Knoten samt Unterknoten; verknüpfte Tasks werden mitgelöscht oder bleiben unverknüpft im Board. */
@@ -704,12 +783,31 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     return !descendantIds(state.nodes, node.id).has(sel.nodeId);
   };
 
+  /** Knoten vor bzw. nach einem anderen einreihen: nicht neben sich selbst, nicht in den eigenen Zweig, nicht ohne Wirkung. */
+  const validPlacement = (d: DragState, sel: MindSelection, zone: "before" | "after") => {
+    if (d.kind !== "node" || sel.kind !== "node" || sel.boardId !== d.boardId || sel.nodeId === d.nodeId) return false;
+    const node = nodeById.get(d.nodeId);
+    const target = nodeById.get(sel.nodeId);
+    if (!node || !target || descendantIds(state.nodes, node.id).has(target.id)) return false;
+    if (target.parentId !== node.parentId) return true;
+    const order = siblingsOf(state.nodes, node.boardId, node.parentId);
+    const from = order.findIndex((n) => n.id === node.id);
+    const to = order.findIndex((n) => n.id === target.id);
+    return zone === "before" ? to !== from + 1 : to !== from - 1;
+  };
+
   const computeTarget = (d: DragState, x: number, y: number): DropTarget | null => {
     const el = document.elementFromPoint(x, y);
     if (!el) return null;
     if (el.closest("[data-stage]")) {
-      const sel = mindRef.current?.pick(x, y) ?? null;
-      return sel && validMindTarget(d, sel) ? { kind: "mind", sel } : null;
+      const hit = mindRef.current?.pickAt(x, y) ?? null;
+      if (!hit) return null;
+      // Gezogener Knoten am oberen bzw. unteren Rand einer Karte: davor bzw. danach einreihen.
+      if (d.kind === "node" && hit.sel.kind === "node" && (hit.fy < EDGE_ZONE || hit.fy > 1 - EDGE_ZONE)) {
+        const zone = hit.fy < EDGE_ZONE ? "before" : "after";
+        return validPlacement(d, hit.sel, zone) ? { kind: "mind", sel: hit.sel, zone } : null;
+      }
+      return validMindTarget(d, hit.sel) ? { kind: "mind", sel: hit.sel } : null;
     }
     const col = el.closest<HTMLElement>("[data-col]");
     if (!col) return null;
@@ -740,6 +838,12 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const dropNode = (d: NodeDrag, target: DropTarget) => {
     const node = nodeById.get(d.nodeId);
     if (!node) return;
+    if (target.kind === "mind" && target.zone && target.sel.kind === "node") {
+      const other = nodeById.get(target.sel.nodeId);
+      placeNode(node.id, target.sel.nodeId, target.zone);
+      toast(`«${node.title}» steht jetzt ${target.zone === "before" ? "vor" : "nach"} «${other?.title ?? ""}»`, "ok");
+      return;
+    }
     if (target.kind === "mind") {
       const parentId = target.sel.kind === "node" ? target.sel.nodeId : null;
       const parentTitle =
@@ -815,7 +919,10 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const target = computeTarget(d, x, y);
     if (sameTarget(target, d.target)) return;
     setDrag({ ...d, target });
-    mindRef.current?.setDropTarget(target?.kind === "mind" ? selectionKey(target.sel) : null);
+    mindRef.current?.setDropTarget(
+      target?.kind === "mind" ? selectionKey(target.sel) : null,
+      target?.kind === "mind" ? (target.zone ?? "into") : "into",
+    );
   });
 
   const dragEnd = useStableCallback((x: number, y: number) => {
@@ -972,10 +1079,20 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     mindRef.current?.focusBoard(boardId);
   });
 
-  // Tastatur: N neuer Knoten, Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl aufheben.
+  // Tastatur: N neuer Knoten, Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl aufheben,
+  // Alt+↑/↓ unter den Geschwistern verschieben.
   // (Cmd+T geht nicht: Den Shortcut behält der Browser für neue Tabs, die Seite bekommt ihn nie zu sehen.)
   const onKeyDown = useStableCallback((e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey) return;
+    if (e.altKey) {
+      if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || dragRef.current || drawer || boardDialog || accountOpen) return;
+      if (activeSelection?.kind !== "node" || view === "board" || view === "boards" || full.pane === "board") return;
+      const el = e.target instanceof Element ? e.target : null;
+      if (el?.closest("input, textarea, select, [contenteditable='true']")) return;
+      e.preventDefault();
+      moveSibling(activeSelection.nodeId, e.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
     if (dragRef.current) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -1045,6 +1162,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           .filter((t) => t.nodeId !== null && (t.nodeId === selectedNode.id || selectedSubtree.has(t.nodeId)))
           .map((t) => t.title)
       : [];
+  const selectedSiblings = selectedNode ? siblingsOf(state.nodes, selectedNode.boardId, selectedNode.parentId) : [];
+  const selectedIndex = selectedNode ? selectedSiblings.findIndex((n) => n.id === selectedNode.id) : -1;
   const selectedParentTask = selectedNode ? parentTaskOf(selectedNode) : null;
   const selectedChecklist =
     selectedNode && selectedParentTask
@@ -1072,12 +1191,13 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   let ghostHint: string | null = null;
   if (drag) {
     const t = drag.target;
-    if (!t) ghostHint = drag.kind === "node" ? "In eine Spalte oder auf einen Knoten ziehen" : null;
+    if (!t) ghostHint = drag.kind === "node" ? "In eine Spalte, auf einen Knoten oder an seinen Rand ziehen" : null;
     else if (t.kind === "column") ghostHint = drag.kind === "node" ? `→ ${STATUS_META[t.status].label}` : null;
     else {
       const title =
         t.sel.kind === "node" ? nodeById.get(t.sel.nodeId)?.title : boardById.get(t.sel.boardId)?.title;
-      if (drag.kind === "node") ghostHint = `↳ unter «${title ?? ""}» einhängen`;
+      if (drag.kind === "node" && t.zone) ghostHint = `↕ ${t.zone === "before" ? "vor" : "nach"} «${title ?? ""}» einreihen`;
+      else if (drag.kind === "node") ghostHint = `↳ unter «${title ?? ""}» einhängen`;
       else if (t.sel.kind === "root") ghostHint = `+ als Knoten in «${title ?? ""}» anlegen`;
       else {
         const other = taskByNode.get(t.sel.nodeId);
@@ -1321,6 +1441,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     }}
                     onToggleFold={() => {
                       if (selectedNode) toggleFold(selectedNode.id);
+                    }}
+                    canMoveUp={selectedIndex > 0}
+                    canMoveDown={selectedIndex >= 0 && selectedIndex < selectedSiblings.length - 1}
+                    onMove={(dir) => {
+                      if (selectedNode) moveSibling(selectedNode.id, dir);
                     }}
                     onEditBoard={() => setBoardDialog({ boardId: selectedBoard.id })}
                     onClose={() => setSelected(null)}
