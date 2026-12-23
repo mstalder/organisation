@@ -6,7 +6,8 @@
 // - Ein «\» vor \ * _ { } macht das Zeichen zu normalem Text; beim Speichern wird jedes dieser Zeichen so geschützt.
 // - Öffnende Markierungen stehen direkt vor Text, schliessende direkt danach (wie in Markdown). Ein «*» ohne
 //   Gegenstück bleibt ein Sternchen, damit ältere Beschreibungen unverändert aussehen.
-// - Listen («- », «1. ») und Links erkennt die Anzeige wie bisher am Text, nicht an Markierungen.
+// - Listen sind Zeilen mit «- » (Aufzählung) oder «1. » (nummeriert), eingerückte Folgezeilen gehören zum Punkt
+//   davor. Links erkennt die Anzeige am Text.
 // Dieses Modul baut kein HTML: Anzeige und Editor machen aus den Abschnitten (Runs) selbst Elemente.
 
 export const TEXT_COLORS = [
@@ -241,7 +242,113 @@ export function serializeLine(input: Run[]): string {
   return out + closers(cur, PLAIN) + pendingSpace;
 }
 
-/** Ganze Beschreibung aus Zeilen; Leerraum am Ende fällt weg. */
-export function serializeLines(lines: Run[][]): string {
-  return lines.map(serializeLine).join("\n").replace(/\s+$/, "");
+// ---------- Ganze Beschreibung: Absätze und Listen ----------
+
+export type Block =
+  | { kind: "p"; text: string }
+  | { kind: "ul"; items: string[] }
+  | { kind: "ol"; start: number; items: string[] };
+
+/** Gliedert den Text für die Anzeige in Absätze und Listen (Inhalt noch mit Markierungen). */
+export function parseBlocks(text: string): Block[] {
+  const blocks: Block[] = [];
+  let open: Block | null = null; // Block, an den die nächste Zeile anschliesst
+  for (const raw of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.trimEnd();
+    if (!line.trim()) {
+      open = null; // Leerzeile beendet Absatz bzw. Liste
+      continue;
+    }
+    const bullet = BULLET.exec(line);
+    const numbered = bullet ? null : NUMBERED.exec(line);
+    if (bullet) {
+      if (open?.kind === "ul") open.items.push(bullet[1]);
+      else blocks.push((open = { kind: "ul", items: [bullet[1]] }));
+    } else if (numbered) {
+      if (open?.kind === "ol") open.items.push(numbered[2]);
+      else blocks.push((open = { kind: "ol", start: Number(numbered[1]), items: [numbered[2]] }));
+    } else if (open && open.kind !== "p" && /^\s/.test(raw)) {
+      // Eingerückte Folgezeile gehört zum letzten Listenpunkt.
+      open.items[open.items.length - 1] += `\n${line.trim()}`;
+    } else if (open?.kind === "p") {
+      open.text += `\n${line}`;
+    } else {
+      blocks.push((open = { kind: "p", text: line }));
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Eine Zeile im Editor: Absatz, Listenpunkt einer Aufzählung (ul) oder nummerierten Liste (ol, mit Nummer) oder
+ * Folgezeile des Listenpunkts davor (cont).
+ */
+export interface Line {
+  kind: "p" | "ul" | "ol" | "cont";
+  n?: number;
+  runs: Run[];
+}
+
+/** Zerlegt den gespeicherten Text Zeile für Zeile für den Editor; Listen gruppiert er wie parseBlocks. */
+export function parseLines(text: string): Line[] {
+  const lines: Line[] = [];
+  let list: "ul" | "ol" | null = null;
+  let n = 0;
+  for (const raw of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = BULLET.exec(line);
+    const numbered = bullet ? null : NUMBERED.exec(line);
+    if (bullet) {
+      lines.push({ kind: "ul", runs: parseInline(bullet[1]) });
+      list = "ul";
+    } else if (numbered) {
+      n = list === "ol" ? n + 1 : Number(numbered[1]);
+      lines.push({ kind: "ol", n, runs: parseInline(numbered[2]) });
+      list = "ol";
+    } else if (list && line.trim() && /^\s/.test(raw)) {
+      lines.push({ kind: "cont", runs: parseInline(line.trim()) });
+    } else {
+      list = null;
+      const prefix = listPrefixLength(raw);
+      const runs = parseInline(raw.slice(prefix));
+      if (prefix) runs.unshift({ ...PLAIN, text: raw.slice(0, prefix) });
+      lines.push({ kind: "p", runs });
+    }
+  }
+  return lines;
+}
+
+/**
+ * Schreibt die Zeilen des Editors als Text: Listenpunkte mit «- » bzw. fortlaufender Nummer, Folgezeilen
+ * eingerückt. Leere Listenpunkte fallen weg, ebenso Leerraum am Ende.
+ */
+export function serializeLines(lines: Line[]): string {
+  const out: string[] = [];
+  let list: "ul" | "ol" | null = null; // Liste, zu der die zuletzt geschriebene Zeile gehört
+  let num = 0;
+  let pending: Line | null = null; // Listenpunkt, dessen erste Zeile leer ist: seine erste Folgezeile wird sein Text
+  const item = (line: Line, body: string) => {
+    if (line.kind === "ol") num = list === "ol" ? num + 1 : (line.n ?? 1);
+    out.push(`${line.kind === "ol" ? `${num}.` : "-"} ${body}`);
+    list = line.kind === "ol" ? "ol" : "ul";
+  };
+  for (const line of lines) {
+    const body = serializeLine(line.runs);
+    if (line.kind === "ul" || line.kind === "ol") {
+      if (body.trim()) item(line, body.trim());
+      pending = body.trim() ? null : line;
+    } else if (line.kind === "cont") {
+      if (!body.trim()) continue;
+      if (pending) item(pending, body.trim());
+      else if (list) out.push(`  ${body.trim()}`);
+      else out.push(body);
+      pending = null;
+    } else {
+      // Ein Absatz direkt nach einer Liste darf nicht eingerückt beginnen, sonst wäre er eine Folgezeile.
+      out.push(list ? body.trimStart() : body);
+      list = null;
+      pending = null;
+    }
+  }
+  return out.join("\n").replace(/\s+$/, "");
 }

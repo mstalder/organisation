@@ -1521,6 +1521,17 @@ html[data-resizing="column"] * {
 .desc-rich u {
   text-underline-offset: 2px;
 }
+.desc-rich ul,
+.desc-rich ol {
+  margin: 0;
+  padding-left: 1.4em;
+}
+.desc-rich li + li {
+  margin-top: 0.25em;
+}
+.desc-rich li::marker {
+  color: var(--accent-text);
+}
 .desc-rich.is-empty::before {
   content: attr(data-placeholder);
   position: absolute;
@@ -1535,11 +1546,20 @@ html[data-resizing="column"] * {
   font-weight: 600;
 }
 @media (max-width: 420px) {
+  /* Auf dem Handy passt die Leiste so in eine Zeile (Knöpfe bleiben 44 px hoch). */
+  .desc-toolbar {
+    gap: 2px;
+  }
+  .fmt-btn,
+  .fmt-normal {
+    min-width: 36px;
+    padding: 0 6px;
+  }
+  .fmt-sep {
+    margin: 0 2px;
+  }
   .fmt-normal-label {
     display: none;
-  }
-  .fmt-normal {
-    padding: 0 8px;
   }
 }
 .desc-hint {

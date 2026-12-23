@@ -9,6 +9,7 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type FocusEvent as ReactFocusEvent,
+  type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
@@ -17,19 +18,19 @@ import {
   PLAIN,
   TEXT_COLORS,
   colorKeyOf,
-  listPrefixLength,
-  parseInline,
+  parseLines,
   serializeLines,
+  type Line,
   type Run,
   type RunStyle,
   type TextColor,
 } from "@/lib/richtext";
 import { DESCRIPTION_MAX } from "@/lib/types";
-import { ChevronDownIcon, ClearFormatIcon } from "./Icons";
+import { BulletListIcon, ChevronDownIcon, ClearFormatIcon, NumberedListIcon } from "./Icons";
 
-// Beschreibung bearbeiten: ein Textfeld, das fett, kursiv, unterstrichen und Farben direkt zeigt.
-// Das Feld ist contentEditable; die Formatierung setzt der Browser (execCommand). Gespeichert wird nur,
-// was readLines() daraus liest: Text und diese vier Formate – eingefügtes HTML kommt nie in die Beschreibung.
+// Beschreibung bearbeiten: ein Textfeld, das fett, kursiv, unterstrichen, Farben und Listen direkt zeigt.
+// Das Feld ist contentEditable; Formatierung und Listen setzt der Browser (execCommand). Gespeichert wird nur,
+// was readLines() daraus liest: Text, diese vier Formate und Listen – eingefügtes HTML kommt nie in die Beschreibung.
 
 interface Props {
   /** Text beim Öffnen; spätere Änderungen von aussen übernimmt das Feld nicht. */
@@ -83,17 +84,39 @@ function contentFollows(node: Node, root: Node): boolean {
   }
 }
 
-/** Liest das Feld zeilenweise als formatierte Abschnitte, so wie der Browser es anzeigt. */
-function readLines(root: HTMLElement): Run[][] {
-  const lines: Run[][] = [[]];
+/**
+ * Liest das Feld zeilenweise als formatierte Abschnitte, so wie der Browser es anzeigt: Absätze, Listenpunkte
+ * (<li> in <ul> bzw. <ol>) und Folgezeilen innerhalb eines Listenpunkts.
+ */
+function readLines(root: HTMLElement): Line[] {
+  const lines: Line[] = [{ kind: "p", runs: [] }];
+  let kind: Line["kind"] = "p"; // Art neuer Zeilen an der aktuellen Stelle
   let needBreak = false; // nach einem Block beginnt der nächste Text auf einer neuen Zeile
+  const current = () => lines[lines.length - 1];
   const newLine = () => {
-    lines.push([]);
+    lines.push({ kind, runs: [] });
     needBreak = false;
   };
   const add = (text: string, style: RunStyle) => {
     if (needBreak) newLine();
-    lines[lines.length - 1].push({ ...style, text });
+    current().runs.push({ ...style, text });
+  };
+  const item = (li: HTMLElement, style: RunStyle) => {
+    if (needBreak || current().runs.length > 0) newLine();
+    const list = li.parentElement;
+    const line = current();
+    if (list?.tagName === "OL") {
+      const start = parseInt(list.getAttribute("start") ?? "", 10);
+      line.kind = "ol";
+      line.n = (Number.isFinite(start) ? start : 1) + Array.from(list.children).filter((c) => c.tagName === "LI").indexOf(li);
+    } else {
+      line.kind = "ul";
+    }
+    const outer = kind;
+    kind = "cont"; // weitere Zeilen im selben Punkt (Umschalt+Enter)
+    walk(li, styleOf(li, style));
+    kind = outer;
+    needBreak = true;
   };
   const walk = (parent: Node, style: RunStyle) => {
     for (const node of Array.from(parent.childNodes)) {
@@ -113,9 +136,11 @@ function readLines(root: HTMLElement): Run[][] {
           if (needBreak) newLine();
           newLine();
         }
+      } else if (node.nodeName === "LI") {
+        item(node as HTMLElement, style);
       } else if (node.nodeType === Node.ELEMENT_NODE) {
         const block = isBlock(node);
-        if (block && (needBreak || lines[lines.length - 1].length > 0)) newLine();
+        if (block && (needBreak || current().runs.length > 0)) newLine();
         walk(node, styleOf(node as HTMLElement, style));
         if (block) needBreak = true;
       }
@@ -125,58 +150,87 @@ function readLines(root: HTMLElement): Run[][] {
   return lines;
 }
 
-/** Baut den gespeicherten Text als Elemente ins Feld (ohne innerHTML): eine <div> je Zeile. */
+function appendRuns(parent: HTMLElement, runs: Run[]) {
+  for (const run of runs) {
+    let node: Node = document.createTextNode(run.text);
+    for (const [on, tag] of [
+      [run.u, "u"],
+      [run.i, "i"],
+      [run.b, "b"],
+    ] as const) {
+      if (!on) continue;
+      const el = document.createElement(tag);
+      el.append(node);
+      node = el;
+    }
+    if (run.color) {
+      const font = document.createElement("font");
+      font.setAttribute("color", COLOR_HEX[run.color]);
+      font.append(node);
+      node = font;
+    }
+    parent.append(node);
+  }
+  if (!parent.hasChildNodes()) parent.append(document.createElement("br"));
+}
+
+/** Baut den gespeicherten Text als Elemente ins Feld (ohne innerHTML): eine <div> je Zeile, Listen als <ul>/<ol>. */
 function fill(root: HTMLElement, text: string) {
-  const lines = text ? text.replace(/\r\n?/g, "\n").split("\n") : [];
-  root.replaceChildren(
-    ...lines.map((line) => {
+  const nodes: HTMLElement[] = [];
+  let list = null as HTMLElement | null; // offene Liste, an die der nächste Punkt anschliesst
+  for (const line of text ? parseLines(text) : []) {
+    if (line.kind === "p") {
+      list = null;
       const div = document.createElement("div");
-      const prefix = listPrefixLength(line);
-      if (prefix) div.append(line.slice(0, prefix));
-      for (const run of parseInline(line.slice(prefix))) {
-        let node: Node = document.createTextNode(run.text);
-        for (const [on, tag] of [
-          [run.u, "u"],
-          [run.i, "i"],
-          [run.b, "b"],
-        ] as const) {
-          if (!on) continue;
-          const el = document.createElement(tag);
-          el.append(node);
-          node = el;
-        }
-        if (run.color) {
-          const font = document.createElement("font");
-          font.setAttribute("color", COLOR_HEX[run.color]);
-          font.append(node);
-          node = font;
-        }
-        div.append(node);
+      appendRuns(div, line.runs);
+      nodes.push(div);
+    } else if (line.kind === "cont") {
+      // Folgezeile: Zeilenumbruch im letzten Listenpunkt (parseLines liefert sie nur nach einem Punkt)
+      const li = list?.lastElementChild;
+      if (li) {
+        li.append(document.createElement("br"));
+        appendRuns(li as HTMLElement, line.runs);
       }
-      if (!div.hasChildNodes()) div.append(document.createElement("br"));
-      return div;
-    }),
-  );
+    } else {
+      if (!list || list.localName !== line.kind) {
+        list = document.createElement(line.kind);
+        if (line.kind === "ol" && line.n !== 1) list.setAttribute("start", String(line.n));
+        nodes.push(list);
+      }
+      const li = document.createElement("li");
+      appendRuns(li, line.runs);
+      list.append(li);
+    }
+  }
+  root.replaceChildren(...nodes);
 }
 
 function caretToEnd(root: HTMLElement) {
+  let last: Element = root;
+  while (last.lastElementChild && isBlock(last.lastElementChild)) last = last.lastElementChild; // bis ins letzte <li>
   const range = document.createRange();
-  range.selectNodeContents(root.lastElementChild ?? root);
+  range.selectNodeContents(last);
   range.collapse(false);
   const sel = document.getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
 }
 
+/** «- », «* » oder «1. » am Zeilenanfang: Text davor bis zum Leerzeichen, das gerade getippt wurde. */
+const LIST_START = /^(?:[-*•–]|(\d{1,3})[.)])\s$/;
+
 /** Maus-Klicks in Leiste und Farbauswahl sollen weder Fokus noch Markierung aus dem Text nehmen. */
 const keepFocus = (e: ReactMouseEvent) => e.preventDefault();
+
+type Active = RunStyle & { ul: boolean; ol: boolean };
+const NONE: Active = { ...PLAIN, ul: false, ol: false };
 
 export default function DescriptionEditor({ value, labelId, placeholder, onChange, onDone }: Props) {
   const [initial] = useState(value);
   const rootRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
-  const [active, setActive] = useState<RunStyle>(PLAIN);
+  const [active, setActive] = useState<Active>(NONE);
   const [colorOpen, setColorOpen] = useState(false);
   const [empty, setEmpty] = useState(!initial.trim());
   const [length, setLength] = useState(initial.length);
@@ -204,6 +258,8 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
       i: document.queryCommandState("italic"),
       u: document.queryCommandState("underline"),
       color: colorKeyOf(document.queryCommandValue("foreColor")),
+      ul: document.queryCommandState("insertUnorderedList"),
+      ol: document.queryCommandState("insertOrderedList"),
     });
   }, []);
   useEffect(() => {
@@ -225,7 +281,7 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
     const root = rootRef.current;
     if (!root) return;
     const text = serializeLines(readLines(root));
-    setEmpty(!text.trim());
+    setEmpty(!text.trim() && !root.querySelector("li"));
     setLength(text.length);
     onChange(text);
   };
@@ -269,6 +325,10 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
       else finish();
       return;
     }
+    if (e.key === "Backspace" && !mod && !e.altKey && !e.shiftKey && leaveList()) {
+      e.preventDefault();
+      return;
+    }
     if (mod && !e.altKey && !e.shiftKey) {
       const key = e.key.toLowerCase();
       const command = key === "b" ? "bold" : key === "i" ? "italic" : key === "u" ? "underline" : null;
@@ -277,6 +337,56 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
         exec(command);
       }
     }
+  };
+
+  // Wie in vielen Textprogrammen: «- » oder «1. » am Anfang einer Zeile beginnt eine Liste.
+  const autoList = () => {
+    const root = rootRef.current;
+    const sel = document.getSelection();
+    if (!root || !sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
+    const caret = sel.getRangeAt(0);
+    let block: Node | null = caret.startContainer;
+    while (block && block !== root && !isBlock(block)) block = block.parentNode;
+    if (!block || !root.contains(block) || (block !== root && (block as Element).closest("li"))) return;
+    const typed = document.createRange();
+    typed.setStart(block, 0);
+    typed.setEnd(caret.startContainer, caret.startOffset);
+    const m = LIST_START.exec(typed.toString());
+    if (!m) return;
+    sel.removeAllRanges();
+    sel.addRange(typed);
+    document.execCommand("delete");
+    document.execCommand(m[1] ? "insertOrderedList" : "insertUnorderedList");
+    // «3. » beginnt eine neue Liste bei 3.
+    const start = Number(m[1] ?? 1);
+    const node = document.getSelection()?.anchorNode;
+    const li = (node instanceof Element ? node : node?.parentElement)?.closest("li");
+    if (start !== 1 && li?.parentElement?.tagName === "OL" && li.parentElement.firstElementChild === li) {
+      li.parentElement.setAttribute("start", String(start));
+    }
+  };
+
+  // Rücktaste ganz am Anfang eines Listenpunkts nimmt ihm Punkt bzw. Nummer (wie in Textprogrammen üblich).
+  const leaveList = () => {
+    const root = rootRef.current;
+    const sel = document.getSelection();
+    if (!root || !sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
+    const caret = sel.getRangeAt(0);
+    const node = caret.startContainer;
+    const li = (node instanceof Element ? node : node.parentElement)?.closest("li");
+    if (!li || !root.contains(li)) return false;
+    const before = document.createRange();
+    before.setStart(li, 0);
+    before.setEnd(caret.startContainer, caret.startOffset);
+    if (clean(before.toString()) || before.cloneContents().querySelector("br, li")) return false;
+    exec(li.parentElement?.tagName === "OL" ? "insertOrderedList" : "insertUnorderedList");
+    return true;
+  };
+
+  const onInput = (e: FormEvent<HTMLDivElement>) => {
+    const input = e.nativeEvent as InputEvent;
+    if (input.inputType === "insertText" && input.data === " ") autoList();
+    emit();
   };
 
   const onPaste = (e: ReactClipboardEvent<HTMLDivElement>) => {
@@ -348,6 +458,27 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
           <span className="fmt-sep" aria-hidden="true" />
           <button
             type="button"
+            className="fmt-btn"
+            aria-label="Aufzählung"
+            aria-pressed={active.ul}
+            title="Aufzählung mit Punkten («- » am Zeilenanfang)"
+            onClick={() => exec("insertUnorderedList")}
+          >
+            <BulletListIcon size={18} />
+          </button>
+          <button
+            type="button"
+            className="fmt-btn"
+            aria-label="Nummerierte Liste"
+            aria-pressed={active.ol}
+            title="Nummerierte Liste («1. » am Zeilenanfang)"
+            onClick={() => exec("insertOrderedList")}
+          >
+            <NumberedListIcon size={18} />
+          </button>
+          <span className="fmt-sep" aria-hidden="true" />
+          <button
+            type="button"
             className="fmt-btn fmt-normal"
             aria-label="Normal – Formatierung entfernen"
             title="Formatierung des markierten Texts entfernen"
@@ -404,7 +535,7 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
           aria-invalid={tooLong || undefined}
           data-placeholder={placeholder}
           spellCheck
-          onInput={emit}
+          onInput={onInput}
           onPaste={onPaste}
           onDrop={(e) => e.preventDefault()}
         />
@@ -415,7 +546,7 @@ export default function DescriptionEditor({ value, labelId, placeholder, onChang
             Zu lang: {length.toLocaleString("de-CH")} von {DESCRIPTION_MAX.toLocaleString("de-CH")} Zeichen
           </span>
         ) : (
-          <span>Wird automatisch gespeichert. «- » am Zeilenanfang ergibt eine Liste, Links sind anklickbar.</span>
+          <span>Wird automatisch gespeichert. Links sind anklickbar.</span>
         )}
         <button type="button" className="btn btn-sm" onMouseDown={keepFocus} onClick={finish}>
           Fertig

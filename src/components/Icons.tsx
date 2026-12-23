@@ -91,6 +91,23 @@ export const ClearFormatIcon = (p: IconProps) => (
   </svg>
 );
 
+/** Aufzählung: drei Punkte mit Zeilen. */
+export const BulletListIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M9 6h11M9 12h11M9 18h11" />
+    <path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" strokeWidth={3} />
+  </svg>
+);
+
+/** Nummerierte Liste: «1» und «2» vor Zeilen. */
+export const NumberedListIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M10 6h10M10 12h10M10 18h10" />
+    <path d="M4 4.5L5.5 3.5V9" strokeWidth={1.75} />
+    <path d="M3.75 15a1.6 1.6 0 0 1 3.2 .2c0 1.3-3.2 2.3-3.2 3.8h3.3" strokeWidth={1.75} />
+  </svg>
+);
+
 export const ChevronLeftIcon = (p: IconProps) => (
   <svg {...base({ size: 14, ...p })}>
     <path d="M15 6l-6 6 6 6" />

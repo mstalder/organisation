@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from "react";
-import { BULLET, COLOR_HEX, NUMBERED, parseInline } from "@/lib/richtext";
+import { COLOR_HEX, parseBlocks, parseInline } from "@/lib/richtext";
 
 // Zeigt Freitext gut lesbar an, so wie er geschrieben wurde:
 // - Absätze und Zeilenumbrüche bleiben erhalten,
@@ -8,41 +8,7 @@ import { BULLET, COLOR_HEX, NUMBERED, parseInline } from "@/lib/richtext";
 // - Web-Adressen (https://…, www.…) werden zu Links, die in einem neuen Tab öffnen.
 // Aus dem Text wird nie HTML erzeugt (kein dangerouslySetInnerHTML).
 
-type Block =
-  | { kind: "p"; text: string }
-  | { kind: "ul"; items: string[] }
-  | { kind: "ol"; start: number; items: string[] };
-
 const URL = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi;
-
-export function parseBlocks(text: string): Block[] {
-  const blocks: Block[] = [];
-  let open: Block | null = null; // Block, an den die nächste Zeile anschliesst
-  for (const raw of text.replace(/\r\n?/g, "\n").split("\n")) {
-    const line = raw.trimEnd();
-    if (!line.trim()) {
-      open = null; // Leerzeile beendet Absatz bzw. Liste
-      continue;
-    }
-    const bullet = BULLET.exec(line);
-    const numbered = bullet ? null : NUMBERED.exec(line);
-    if (bullet) {
-      if (open?.kind === "ul") open.items.push(bullet[1]);
-      else blocks.push((open = { kind: "ul", items: [bullet[1]] }));
-    } else if (numbered) {
-      if (open?.kind === "ol") open.items.push(numbered[2]);
-      else blocks.push((open = { kind: "ol", start: Number(numbered[1]), items: [numbered[2]] }));
-    } else if (open && open.kind !== "p" && /^\s/.test(raw)) {
-      // Eingerückte Folgezeile gehört zum letzten Listenpunkt.
-      open.items[open.items.length - 1] += `\n${line.trim()}`;
-    } else if (open?.kind === "p") {
-      open.text += `\n${line}`;
-    } else {
-      blocks.push((open = { kind: "p", text: line }));
-    }
-  }
-  return blocks;
-}
 
 function count(text: string, char: string) {
   return text.split(char).length - 1;
