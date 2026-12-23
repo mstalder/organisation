@@ -38,6 +38,8 @@ interface CardView {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   node: LayoutNode;
   hover: number;
+  /** Abgedunkelt, weil der Knoten nicht zur Suche passt (0 = hell, 1 = ganz abgedunkelt). */
+  dim: number;
   /** Aktuelle Textur (wechselt, wenn ein Zeichen hervorgehoben wird). */
   texKey: string;
   hot: CardAction | null;
@@ -138,6 +140,10 @@ export class MindmapEngine {
   private selectedKey: string | null = null;
   private dropKey: string | null = null;
   private dropZone: DropZone = "into";
+  /** Karten, die zur Suche passen (null = es wird nicht gesucht). */
+  private searchKeys: ReadonlySet<string> | null = null;
+  /** Wie stark die Suche gerade wirkt (blendet weich ein und aus). */
+  private searchFade = 0;
   /** Strich über bzw. unter einer Karte: Hier wird der gezogene Knoten eingereiht. */
   private insertBar: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private draggingKey: string | null = null;
@@ -291,6 +297,11 @@ export class MindmapEngine {
   }
 
   /** Ziel beim Ziehen: «into» umrandet die Karte, «before»/«after» zeigen einen Strich darüber bzw. darunter. */
+  /** Suche: Nur diese Karten bleiben hell, alle übrigen Knoten werden abgedunkelt. null hebt das auf. */
+  setSearch(keys: ReadonlySet<string> | null) {
+    this.searchKeys = keys;
+  }
+
   setDropTarget(key: string | null, zone: DropZone = "into") {
     if (key === this.dropKey && zone === this.dropZone) return;
     this.dropKey = key;
@@ -587,7 +598,7 @@ export class MindmapEngine {
       mesh.renderOrder = 3;
       mesh.userData.key = n.key;
       view.content.add(mesh);
-      view.cards.set(n.key, { mesh, node: n, hover: 0, texKey: ref.key, hot: null });
+      view.cards.set(n.key, { mesh, node: n, hover: 0, dim: this.dimTarget(n), texKey: ref.key, hot: null });
       view.fadeMaterials.push(material);
     }
 
@@ -754,14 +765,24 @@ export class MindmapEngine {
     }
   }
 
+  /** Soll die Karte wegen der Suche abgedunkelt sein? Board-Karten und der gewählte Knoten bleiben hell. */
+  private dimTarget(node: LayoutNode) {
+    if (!this.searchKeys || node.kind === "root" || node.key === this.selectedKey) return 0;
+    return this.searchKeys.has(node.key) ? 0 : 1;
+  }
+
   private applyOpacity(view: BoardView) {
     const dragging = this.draggingKey;
+    // Verbindungen und Lichtpunkte treten während der Suche zurück, damit die Treffer hervorstechen.
+    const lines = 1 - 0.6 * this.searchFade;
     for (const m of view.fadeMaterials) {
-      m.opacity = ((m.userData.base as number | undefined) ?? 1) * view.opacity;
+      const faded = m === view.edgeMaterial || m === view.particles?.material ? lines : 1;
+      m.opacity = ((m.userData.base as number | undefined) ?? 1) * view.opacity * faded;
     }
     for (const card of view.cards.values()) {
       const base = (card.mesh.material.userData.base as number | undefined) ?? 1;
-      card.mesh.material.opacity = base * view.opacity * (card.node.key === dragging ? 0.35 : 1);
+      const search = 1 - 0.78 * card.dim;
+      card.mesh.material.opacity = base * view.opacity * search * (card.node.key === dragging ? 0.35 : 1);
     }
   }
 
@@ -999,7 +1020,10 @@ export class MindmapEngine {
     if (!this.width || !this.height) return;
 
     const k = 1 - Math.exp(-dt * 7);
+    const fadeK = this.reducedMotion ? 1 : Math.min(1, k * 1.4);
+    this.searchFade += ((this.searchKeys ? 1 : 0) - this.searchFade) * fadeK;
     for (const view of [...this.views.values()]) {
+      for (const card of view.cards.values()) card.dim += (this.dimTarget(card.node) - card.dim) * fadeK;
       view.group.position.lerp(view.targetPos, k);
       const targetOpacity = view.removing ? 0 : 1;
       view.opacity += (targetOpacity - view.opacity) * Math.min(1, k * 1.4);

@@ -23,6 +23,8 @@ interface Props extends EngineCallbacks {
   collapsed: ReadonlySet<number>;
   highlightKey: string | null;
   selectedKey: string | null;
+  /** Karten, die zur Suche passen; alle anderen Knoten werden abgedunkelt. null = keine Suche. */
+  searchKeys: ReadonlySet<string> | null;
   overlayRef: RefObject<HTMLDivElement | null>;
   onReady(handle: MindmapHandle | null): void;
 }
@@ -60,10 +62,11 @@ export default function MindmapCanvas(props: Props) {
       return () => note.remove();
     }
     engineRef.current = engine;
-    const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, overlayRef } = propsRef.current;
+    const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, searchKeys, overlayRef } = propsRef.current;
     engine.setData({ boards, nodes, tasks, collapsed });
     engine.setHighlight(highlightKey);
     engine.setSelected(selectedKey);
+    engine.setSearch(searchKeys);
     engine.setOverlay(overlayRef.current);
     propsRef.current.onReady({
       pick: (x, y) => engine.pick(x, y),
@@ -80,7 +83,7 @@ export default function MindmapCanvas(props: Props) {
     };
   }, []);
 
-  const { boards, nodes, tasks, collapsed, highlightKey, selectedKey } = props;
+  const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, searchKeys } = props;
 
   useEffect(() => {
     engineRef.current?.setData({ boards, nodes, tasks, collapsed });
@@ -93,6 +96,10 @@ export default function MindmapCanvas(props: Props) {
   useEffect(() => {
     engineRef.current?.setSelected(selectedKey);
   }, [selectedKey]);
+
+  useEffect(() => {
+    engineRef.current?.setSearch(searchKeys);
+  }, [searchKeys]);
 
   return <div ref={containerRef} style={{ position: "absolute", inset: 0 }} data-mindmap-canvas="" />;
 }

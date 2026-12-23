@@ -20,6 +20,7 @@ import {
   type Status,
   type Task,
 } from "@/lib/types";
+import { matchesWords, queryWords, searchKey, taskSearchKey } from "@/lib/search";
 import AccountDialog from "./AccountDialog";
 import BoardDialog, { type BoardValues } from "./BoardDialog";
 import BoardsView from "./BoardsView";
@@ -49,6 +50,7 @@ import {
   type MindSelection,
 } from "./mindmap/keys";
 import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
+import SearchField, { type SearchResult } from "./SearchField";
 import SplitHandle, { SPLIT_DEFAULT, type SplitDir } from "./SplitHandle";
 import TaskDrawer, { type TaskPatchBody } from "./TaskDrawer";
 import { useAppData, type MutationResult } from "./useAppData";
@@ -191,6 +193,9 @@ function FullscreenButton({ on, onEnter, onExit }: { on: boolean; onEnter: () =>
   );
 }
 
+/** So viele Treffer zeigt die Mindmap-Suche in ihrer Liste. */
+const MAX_RESULTS = 8;
+
 function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -273,6 +278,69 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     return map;
   }, [state.tasks]);
 
+  // --- Suche -----------------------------------------------------------------------------
+
+  const [mindQuery, setMindQuery] = useState("");
+  const [taskQuery, setTaskQueryState] = useState("");
+  /** Während der Suche angelegte oder verschobene Tasks bleiben sichtbar, auch wenn sie nicht passen. */
+  const [pinnedTaskIds, setPinnedTaskIds] = useState<readonly number[]>([]);
+  const setTaskQuery = (query: string) => {
+    setTaskQueryState(query);
+    setPinnedTaskIds([]);
+  };
+
+  const mindWords = useMemo(() => queryWords(mindQuery), [mindQuery]);
+  const mindIndex = useMemo(() => mindNodes.map((node) => ({ node, key: searchKey(node.title) })), [mindNodes]);
+  /** Treffer der Mindmap-Suche: Titel, die mit dem ersten Wort beginnen, zuerst, dann nach Board-Reihenfolge. */
+  const mindMatches = useMemo(() => {
+    if (mindWords.length === 0) return null;
+    const rank = new Map(boards.map((b, i) => [b.id, i]));
+    const first = mindWords[0];
+    return mindIndex
+      .filter((e) => matchesWords(e.key, mindWords))
+      .sort(
+        (a, b) =>
+          Number(!a.key.startsWith(first)) - Number(!b.key.startsWith(first)) ||
+          (rank.get(a.node.boardId) ?? 0) - (rank.get(b.node.boardId) ?? 0) ||
+          a.node.title.localeCompare(b.node.title, "de-CH"),
+      )
+      .map((e) => e.node);
+  }, [mindIndex, mindWords, boards]);
+  /** Karten, die in der Mindmap hell bleiben. Liegt ein Treffer in einem zugeklappten Ast, ist es dessen sichtbarer Knoten. */
+  const mindSearchKeys = useMemo(() => {
+    if (!mindMatches) return null;
+    const keys = new Set<string>();
+    for (const n of mindMatches) {
+      let shown = n.id;
+      const seen = new Set<number>();
+      let cur = nodeById.get(n.id);
+      while (cur && cur.parentId !== null && !seen.has(cur.parentId)) {
+        seen.add(cur.parentId);
+        if (collapsed.has(cur.parentId)) shown = cur.parentId;
+        cur = nodeById.get(cur.parentId);
+      }
+      keys.add(nodeKey(shown));
+    }
+    return keys;
+  }, [mindMatches, nodeById, collapsed]);
+
+  const taskWords = useMemo(() => queryWords(taskQuery), [taskQuery]);
+  /** Tasks, die das Board während der Suche zeigt (null = es wird nicht gesucht). */
+  const shownTaskIds = useMemo(() => {
+    if (taskWords.length === 0) return null;
+    const pinned = new Set(pinnedTaskIds);
+    const ids = new Set<number>();
+    for (const t of state.tasks) {
+      const assignee = t.assigneeId !== null ? userNames.get(t.assigneeId) : null;
+      if (pinned.has(t.id) || matchesWords(taskSearchKey(t, assignee), taskWords)) ids.add(t.id);
+    }
+    return ids;
+  }, [state.tasks, taskWords, pinnedTaskIds, userNames]);
+  const boardTasks = useMemo(
+    () => (shownTaskIds ? state.tasks.filter((t) => shownTaskIds.has(t.id)) : state.tasks),
+    [state.tasks, shownTaskIds],
+  );
+
   // --- UI-Zustand ------------------------------------------------------------------------
 
   const [selected, setSelected] = useState<MindSelection | null>(null);
@@ -331,6 +399,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const stamp = () => ({ updatedAt: new Date().toISOString(), updatedBy: user.displayName });
 
   const flash = (taskId: number) => {
+    if (taskWords.length > 0) setPinnedTaskIds((ids) => (ids.includes(taskId) ? ids : [...ids, taskId]));
     window.clearTimeout(flashTimer.current);
     setFlashTaskId(taskId);
     flashTimer.current = window.setTimeout(() => setFlashTaskId(null), 1700);
@@ -363,6 +432,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     setLocal((s) => remapTask(s, from, to));
     setDrawer((d) => (d && d.taskId === from ? { ...d, taskId: to } : d));
     setFlashTaskId((id) => (id === from ? to : id));
+    setPinnedTaskIds((ids) => (ids.includes(from) ? ids.map((id) => (id === from ? to : id)) : ids));
   });
 
   const adoptNode = useStableCallback((from: number, to: number) => {
@@ -882,9 +952,17 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (target.kind === "column") {
       const boardId = target.lane ?? task.boardId;
       const list = columnList(target.status, target.lane, task.id);
-      const before = list.filter((t) => t.position < task.position || (t.position === task.position && t.id < task.id)).length;
+      // Bei einer Suche zählt target.index nur die gezeigten Karten: in die ganze Spalte umrechnen.
+      const shown = shownTaskIds ? list.filter((t) => shownTaskIds.has(t.id)) : list;
+      const before = shown.filter((t) => t.position < task.position || (t.position === task.position && t.id < task.id)).length;
       if (target.status === task.status && boardId === task.boardId && before === target.index) return;
-      const patch: TaskPatchBody = { status: target.status, position: positionAt(list, target.index) };
+      const index =
+        target.index < shown.length
+          ? list.indexOf(shown[target.index])
+          : shown.length > 0
+            ? list.indexOf(shown[shown.length - 1]) + 1
+            : list.length;
+      const patch: TaskPatchBody = { status: target.status, position: positionAt(list, index) };
       if (boardId !== task.boardId) patch.boardId = boardId;
       patchTask(task.id, patch);
       flash(task.id);
@@ -1188,6 +1266,17 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const linkedCount = mindTasks.filter((t) => t.nodeId !== null).length;
   const boardTaskCount = mindTasks.length;
 
+  const mindResults: SearchResult[] | undefined = mindMatches?.slice(0, MAX_RESULTS).map((n) => {
+    const board = boardById.get(n.boardId);
+    const path = ancestorsOf(n.id)
+      .reverse()
+      .map((id) => nodeById.get(id)?.title ?? "");
+    return { key: String(n.id), title: n.title, detail: [board?.title ?? "", ...path].join(" › "), color: board?.color };
+  });
+  const mindSummary = mindMatches ? (mindMatches.length === 0 ? "Keine Treffer" : plural(mindMatches.length, "Treffer", "Treffer")) : null;
+  const taskHits = shownTaskIds ? mindTasks.filter((t) => shownTaskIds.has(t.id)).length : 0;
+  const taskSummary = shownTaskIds ? (taskHits === 0 ? "Keine Treffer" : `${taskHits} von ${boardTaskCount}`) : null;
+
   let ghostHint: string | null = null;
   if (drag) {
     const t = drag.target;
@@ -1385,6 +1474,16 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 </span>
               </div>
               <div className="pane-tools">
+                <SearchField
+                  value={mindQuery}
+                  onChange={setMindQuery}
+                  placeholder="Knoten suchen"
+                  label="Knoten in der Mindmap suchen"
+                  summary={mindSummary}
+                  results={mindResults}
+                  moreCount={mindMatches ? Math.max(0, mindMatches.length - MAX_RESULTS) : 0}
+                  onPick={(key) => showNode(Number(key))}
+                />
                 <button type="button" className="btn btn-sm" onClick={() => mindRef.current?.fitView()} title="Alle Ebenen einpassen">
                   <TargetIcon size={14} />
                   Zentrieren
@@ -1400,6 +1499,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 collapsed={collapsed}
                 highlightKey={highlightKey}
                 selectedKey={selectionKey(activeSelection)}
+                searchKeys={mindSearchKeys}
                 overlayRef={overlayRef}
                 onReady={onMindReady}
                 onHover={onMindHover}
@@ -1477,10 +1577,17 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
               </div>
               <div className="pane-tools">
                 {view === "split" && full.pane !== "board" && (
-                  <span className="mut" style={{ fontSize: 12 }}>
+                  <span className="mut pane-hint" style={{ fontSize: 12 }}>
                     Karte auf einen Knoten ziehen = verknüpfen
                   </span>
                 )}
+                <SearchField
+                  value={taskQuery}
+                  onChange={setTaskQuery}
+                  placeholder="Tasks suchen"
+                  label="Tasks im Board suchen"
+                  summary={taskSummary}
+                />
                 <FullscreenButton on={full.pane === "board"} onEnter={() => full.enter("board")} onExit={full.exit} />
               </div>
             </div>
@@ -1488,7 +1595,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
               <Kanban
                 boards={visibleBoards}
                 mode={mode}
-                tasks={state.tasks}
+                tasks={boardTasks}
+                filtered={shownTaskIds !== null}
                 nodeTitles={nodeTitles}
                 userNames={userNames}
                 highlightTaskId={highlightTaskId}

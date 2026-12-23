@@ -12,6 +12,8 @@ interface Props {
   boards: Board[];
   mode: BoardMode;
   tasks: Task[];
+  /** Die Tasks sind durch eine Suche gefiltert. */
+  filtered?: boolean;
   nodeTitles: Map<number, string>;
   /** Anzeigenamen nach Benutzer-ID (für die zuständige Person auf der Karte). */
   userNames: Map<number, string>;
@@ -131,7 +133,7 @@ function Column(props: Props & { status: Status; list: Task[]; lane: number | nu
             «{drag.title}» hier ablegen → {drag.hasTask ? "Task verschieben" : `neuer Task in ${drag.boardTitle}`}
           </div>
         )}
-        {list.length === 0 && !target && <div className="empty-col">Keine Tasks</div>}
+        {list.length === 0 && !target && <div className="empty-col">{props.filtered ? "Keine Treffer" : "Keine Tasks"}</div>}
       </div>
       {adding ? (
         <QuickAdd

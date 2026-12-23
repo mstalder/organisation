@@ -93,6 +93,15 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Mindmap:** Die Ebenen liegen flach untereinander. Mausrad bzw. zwei Finger zoomen,
   Ziehen auf freier Fläche verschiebt die Ansicht (drehen lässt sie sich nicht), Doppelklick auf freie Fläche zentriert.
   Lange Titel brechen auf den Karten um (auch lange Wörter wie Links), es bleibt immer der ganze Text sichtbar.
+- **Suche:** Beide Bereiche haben oben ein Suchfeld. Gross-/Kleinschreibung und Akzente spielen keine Rolle
+  («kase» findet «Käserei»), bei mehreren Wörtern muss jedes vorkommen.
+  - Mindmap: sucht in den Knotentiteln der sichtbaren Ebenen. Nicht passende Knoten werden abgedunkelt,
+    die Liste unter dem Feld zeigt die Treffer mit ihrem Pfad. Ein Klick (oder ↑/↓ und Enter) springt zum Knoten
+    und klappt seinen Zweig auf. Liegt ein Treffer in einem zugeklappten Zweig, bleibt dessen sichtbarer Knoten hell.
+  - Board: filtert die Karten nach Titel, Beschreibung, Checkliste und zuständiger Person; das Feld zeigt
+    «x von y». Ziehen und Sortieren geht auch gefiltert. Neue oder verschobene Tasks bleiben sichtbar, bis man die
+    Suche ändert.
+  - Esc leert das Feld, ein zweites Esc wirkt wie sonst (z. B. Vollbild beenden). Die Suche wird nicht gespeichert.
 - **Updates:** Nach einem neuen Deployment lädt sich ein offener Tab selbst neu, sobald man in die App zurückkehrt
   (nicht während einer Eingabe). Wichtig fürs Handy, wo Tabs lange offen bleiben.
 - **Drag & Drop:**
@@ -148,6 +157,7 @@ src/
     Workspace.tsx            Ansichten, Ebenen, Drag & Drop, Dialoge
     Kanban.tsx               Board-Spalten und Karten
     TaskDrawer.tsx           Task-Details: Beschreibung, Zuständig, Checkliste, Mindmap-Verknüpfung
+    SearchField.tsx          Suchfeld der Bereiche, mit Trefferliste für die Mindmap
     RichText.tsx             Beschreibung als Absätze, Listen, Links und Formatierung (nie als HTML)
     DescriptionEditor.tsx    Beschreibung bearbeiten: Feld mit Leiste für fett, kursiv, unterstrichen, Farbe, Listen
     AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
@@ -160,6 +170,7 @@ src/
     auth.ts, password.ts     Sitzungen (httpOnly-Cookie, in Postgres gespeichert), scrypt-Hashes
     repo.ts                  Datenzugriff
     richtext.ts              Textformat der Beschreibung: **fett**, *kursiv*, __unterstrichen__, {rot:Farbe}, Listen
+    search.ts                Suche: Vergleichsform (ohne Akzente), Wortabgleich, Suchtext eines Tasks
     http.ts                  Validierung, Fehlerbehandlung, Origin-Prüfung
 ```
 
