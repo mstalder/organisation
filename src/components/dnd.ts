@@ -11,12 +11,15 @@ export type DropTarget =
 export type DragState =
   | {
       kind: "node";
-      nodeId: number;
+      /** Gezogene Knoten von oben nach unten: alle markierten oder nur der angefasste. */
+      nodeIds: readonly number[];
       boardId: number;
       boardTitle: string;
       color: string;
+      /** Titel des Knotens, bei mehreren «3 Knoten» (ohne Guillemets). */
       title: string;
-      hasTask: boolean;
+      /** So viele der Knoten sind schon mit einem Task verknüpft. */
+      taskCount: number;
       x0: number;
       y0: number;
       target: DropTarget | null;
@@ -34,6 +37,24 @@ export type DragState =
       y0: number;
       target: DropTarget | null;
     };
+
+export type NodeDrag = Extract<DragState, { kind: "node" }>;
+export type TaskDrag = Extract<DragState, { kind: "task" }>;
+
+/** Die gezogenen Knoten in einem Satz: «Plakat» oder 3 Knoten. */
+export function dragName(d: NodeDrag) {
+  return d.nodeIds.length === 1 ? `«${d.title}»` : d.title;
+}
+
+/** Was mit den Tasks geschieht, wenn man die gezogenen Knoten in einer Spalte ablegt. */
+export function columnEffect(d: NodeDrag) {
+  if (d.nodeIds.length === 1) return d.taskCount > 0 ? "Task verschieben" : `neuer Task in ${d.boardTitle}`;
+  const created = d.nodeIds.length - d.taskCount;
+  const parts: string[] = [];
+  if (created > 0) parts.push(`${created === 1 ? "1 neuer Task" : `${created} neue Tasks`} in ${d.boardTitle}`);
+  if (d.taskCount > 0) parts.push(`${d.taskCount === 1 ? "1 Task" : `${d.taskCount} Tasks`} verschieben`);
+  return parts.join(", ");
+}
 
 export function sameTarget(a: DropTarget | null, b: DropTarget | null) {
   return JSON.stringify(a) === JSON.stringify(b);

@@ -4,7 +4,7 @@ import { memo, useState, type FormEvent, type PointerEvent as ReactPointerEvent,
 import { STATUSES, STATUS_META, type Board, type Status, type Task } from "@/lib/types";
 import { formatDue, initials, isOverdue } from "./client";
 import { CalendarIcon, CheckSquareIcon, LinkIcon, NotesIcon, PlusIcon } from "./Icons";
-import type { DragState } from "./dnd";
+import { columnEffect, dragName, type DragState } from "./dnd";
 
 export type BoardMode = "einzeln" | "ebenen" | "gestapelt";
 
@@ -18,7 +18,8 @@ interface Props {
   /** Anzeigenamen nach Benutzer-ID (für die zuständige Person auf der Karte). */
   userNames: Map<number, string>;
   highlightTaskId: number | null;
-  flashTaskId: number | null;
+  /** Kurz aufleuchten lassen (eben angelegt, verschoben oder angesprungen). */
+  flashTaskIds: readonly number[];
   drag: DragState | null;
   onHoverTask(id: number | null): void;
   onOpenTask(id: number): void;
@@ -117,7 +118,7 @@ function Column(props: Props & { status: Status; list: Task[]; lane: number | nu
                 nodeTitle={task.nodeId !== null ? props.nodeTitles.get(task.nodeId) : undefined}
                 assignee={task.assigneeId !== null ? props.userNames.get(task.assigneeId) : undefined}
                 linked={props.highlightTaskId === task.id}
-                flash={props.flashTaskId === task.id}
+                flash={props.flashTaskIds.includes(task.id)}
                 dragging={draggedTaskId === task.id}
                 onHoverTask={props.onHoverTask}
                 onOpenTask={props.onOpenTask}
@@ -130,7 +131,7 @@ function Column(props: Props & { status: Status; list: Task[]; lane: number | nu
         {insertAt >= 0 && insertAt === visible.length && <InsertMarker />}
         {target && drag?.kind === "node" && (
           <div className="drop-placeholder">
-            «{drag.title}» hier ablegen → {drag.hasTask ? "Task verschieben" : `neuer Task in ${drag.boardTitle}`}
+            {dragName(drag)} hier ablegen → {columnEffect(drag)}
           </div>
         )}
         {list.length === 0 && !target && <div className="empty-col">{props.filtered ? "Keine Treffer" : "Keine Tasks"}</div>}

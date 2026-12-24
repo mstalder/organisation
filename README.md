@@ -112,6 +112,16 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   - Karte → Spalte: Status oder Reihenfolge ändern; in «Gestapelt» auch das Board wechseln
   - Karte → Knoten: verknüpfen
   - Karte → Wurzel einer Mindmap: neuen Knoten anlegen und verknüpfen
+- **Mehrere Knoten markieren:** Shift+Klick (auch Cmd oder Ctrl) nimmt einen Knoten in die Markierung auf oder wieder
+  heraus; Shift+Ziehen spannt einen Rahmen auf und markiert alle Knoten, die er berührt. Auf dem Handy schaltet der Knopf
+  neben dem «+» das Markieren ein: antippen oder mit einem Finger einen Rahmen ziehen, zwei Finger bewegen und zoomen
+  die Ansicht.
+  - Zieht man einen der markierten Knoten, wandern alle mit: unter einen anderen Knoten, davor bzw. danach oder in eine
+    Spalte (dort bekommt jeder Knoten einen Task, vorhandene Tasks werden verschoben). Die Reihenfolge bleibt erhalten,
+    Unterknoten bleiben bei ihrem Knoten.
+  - «↑»/«↓» in der Leiste unten oder Alt+↑/↓ schieben alle markierten Knoten unter ihren Geschwistern um einen Platz.
+  - Markieren lassen sich immer nur Knoten derselben Mindmap. Ein Klick ohne Taste, «✕» in der Leiste oder Esc hebt die
+    Markierung auf. Der Sprung aus der Suche behält sie, so lassen sich auch gesuchte Knoten dazunehmen.
 - **Neuer Knoten:** «+» auf einer Knotenkarte legt einen Unterknoten an. Das «+» unten links oder die Taste N legen ihn
   unter dem gewählten Knoten an, ohne Auswahl direkt am Board.
   Cmd+T geht nicht, weil der Browser diesen Shortcut für neue Tabs reserviert.
@@ -140,7 +150,7 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Alt+↑/↓ verschieben, Entf löschen,
-  Esc Auswahl aufheben
+  Esc Auswahl aufheben. Bei mehreren markierten Knoten: Alt+↑/↓ und Esc
 
 Änderungen der anderen erscheinen,
 sobald das Fenster wieder in den Vordergrund kommt. Es gibt kein Dauer-Polling, damit Neon im Leerlauf schlafen kann.
@@ -158,11 +168,13 @@ src/
     Kanban.tsx               Board-Spalten und Karten
     TaskDrawer.tsx           Task-Details: Beschreibung, Zuständig, Checkliste, Mindmap-Verknüpfung
     SearchField.tsx          Suchfeld der Bereiche, mit Trefferliste für die Mindmap
+    MarkBar.tsx              Leiste für mehrere markierte Knoten
     RichText.tsx             Beschreibung als Absätze, Listen, Links und Formatierung (nie als HTML)
     DescriptionEditor.tsx    Beschreibung bearbeiten: Feld mit Leiste für fett, kursiv, unterstrichen, Farbe, Listen
     AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
     mindmap/engine.ts        Three.js-Szene (Ebenen, Karten, Kanten, Picking, Kamera)
     mindmap/layout.ts        Baum-Layout einer Mindmap
+    mindmap/tree.ts          Zweige, Reihenfolge und Verschieben von einem oder mehreren Knoten
     mindmap/textures.ts      Karten und Ebenen als Canvas-Texturen
   lib/
     db.ts                    Postgres-Pool und Migrationsstart
@@ -181,7 +193,8 @@ src/
 - Schreibende Anfragen prüfen den Origin-Header und verlangen JSON.
 - Es gibt keine offene Registrierung. Neue Konten legen nur Admins an.
 - Boards, die man nicht sieht, liefert der Server gar nicht erst aus; Änderungen daran beantwortet er mit
-  «nicht gefunden» (Prüfung in jeder API-Route, siehe `boardAccess`, `nodeAccess`, `taskAccess` in src/lib/repo.ts).
+  «nicht gefunden» (Prüfung in jeder API-Route, siehe `boardAccess`, `nodeAccess`, `taskAccess` und `moveNodes`
+  in src/lib/repo.ts).
 - Pro Konto speichert die App die Zeitpunkte der letzten 10 Logins, keine IP-Adressen oder Geräte.
 - Beschreibungen werden als Text gespeichert und dargestellt, nie als HTML. Formatierungen stehen als Markierungen
   im Text; der Editor speichert nur Text und diese Formate, eingefügtes HTML geht verloren. Links öffnen in einem

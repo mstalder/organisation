@@ -23,6 +23,10 @@ interface Props extends EngineCallbacks {
   collapsed: ReadonlySet<number>;
   highlightKey: string | null;
   selectedKey: string | null;
+  /** Markierte Karten, die sich zusammen ziehen lassen. */
+  markedKeys: ReadonlySet<string>;
+  /** Klicken markiert und Ziehen spannt einen Rahmen auf, auch ohne Shift-Taste. */
+  markMode: boolean;
   /** Karten, die zur Suche passen; alle anderen Knoten werden abgedunkelt. null = keine Suche. */
   searchKeys: ReadonlySet<string> | null;
   overlayRef: RefObject<HTMLDivElement | null>;
@@ -48,6 +52,8 @@ export default function MindmapCanvas(props: Props) {
         onSelect: (s) => propsRef.current.onSelect(s),
         onDoubleClick: (s) => propsRef.current.onDoubleClick(s),
         onCardAction: (s, action) => propsRef.current.onCardAction(s, action),
+        onMark: (id) => propsRef.current.onMark(id),
+        onMarkFrame: (ids) => propsRef.current.onMarkFrame(ids),
         onDragStart: (id, x, y) => propsRef.current.onDragStart(id, x, y),
         onDragMove: (x, y) => propsRef.current.onDragMove(x, y),
         onDragEnd: (x, y) => propsRef.current.onDragEnd(x, y),
@@ -62,10 +68,13 @@ export default function MindmapCanvas(props: Props) {
       return () => note.remove();
     }
     engineRef.current = engine;
-    const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, searchKeys, overlayRef } = propsRef.current;
+    const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, markedKeys, markMode, searchKeys, overlayRef } =
+      propsRef.current;
     engine.setData({ boards, nodes, tasks, collapsed });
     engine.setHighlight(highlightKey);
     engine.setSelected(selectedKey);
+    engine.setMarked(markedKeys);
+    engine.setMarkMode(markMode);
     engine.setSearch(searchKeys);
     engine.setOverlay(overlayRef.current);
     propsRef.current.onReady({
@@ -83,7 +92,7 @@ export default function MindmapCanvas(props: Props) {
     };
   }, []);
 
-  const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, searchKeys } = props;
+  const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, markedKeys, markMode, searchKeys } = props;
 
   useEffect(() => {
     engineRef.current?.setData({ boards, nodes, tasks, collapsed });
@@ -96,6 +105,14 @@ export default function MindmapCanvas(props: Props) {
   useEffect(() => {
     engineRef.current?.setSelected(selectedKey);
   }, [selectedKey]);
+
+  useEffect(() => {
+    engineRef.current?.setMarked(markedKeys);
+  }, [markedKeys]);
+
+  useEffect(() => {
+    engineRef.current?.setMarkMode(markMode);
+  }, [markMode]);
 
   useEffect(() => {
     engineRef.current?.setSearch(searchKeys);

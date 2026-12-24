@@ -10,7 +10,7 @@ import { TextureFactory, cornerRadius, type TexRef } from "./textures";
 
 // WebGL-Szene für die Mindmaps: jede sichtbare Board-Mindmap ist eine Ebene (Glasplatte), die
 // Ebenen liegen flach untereinander. Die Kamera schaut immer gerade darauf: Sie lässt sich nur
-// verschieben und zoomen, nicht drehen. Die Szene meldet Hover, Auswahl und Drag an React zurück.
+// verschieben und zoomen, nicht drehen. Die Szene meldet Hover, Auswahl, Markierung und Drag an React zurück.
 
 export type { CardAction, MindSelection };
 
@@ -20,6 +20,10 @@ export interface EngineCallbacks {
   onDoubleClick(sel: MindSelection): void;
   /** Klick auf ein Zeichen einer Karte («+», Checkliste oder Zu-/Aufklappen). */
   onCardAction(sel: MindSelection, action: CardAction): void;
+  /** Klick mit Shift, Cmd oder Ctrl bzw. im Markier-Modus: Knoten markieren oder die Markierung zurücknehmen. */
+  onMark(nodeId: number): void;
+  /** Rahmen aufgezogen: Diese Knoten (alle aus einer Mindmap) zusätzlich markieren. */
+  onMarkFrame(nodeIds: number[]): void;
   onDragStart(nodeId: number, x: number, y: number): void;
   onDragMove(x: number, y: number): void;
   onDragEnd(x: number, y: number): void;
@@ -68,11 +72,28 @@ interface Glow {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   texKey: string | null;
   key: string | null;
-  colors: [string, string, string];
+  colors: GlowColors;
+}
+
+type GlowColors = [glow: string, ring: string, border: string];
+
+/** Gedrückte Maustaste bzw. aufgesetzter Finger, bis zum Loslassen. */
+interface Press {
+  key: string | null;
+  action: CardAction | null;
+  /** Der Klick markiert, statt auszuwählen. */
+  marks: boolean;
+  /** Was Ziehen bewirkt: Knoten verschieben, einen Rahmen aufspannen oder nichts (freie Fläche: Kamera). */
+  drag: "nodes" | "frame" | null;
+  x: number;
+  y: number;
+  pointerId: number;
+  dragging: boolean;
 }
 
 const BG = new THREE.Color("#101017");
 const HIGHLIGHT_EDGE = "#A78BFA";
+const SELECTED_GLOW: GlowColors = ["rgba(124,58,237,0.7)", "#3B2E63", "#DDD6FE"];
 /** Farbe des Einfüge-Strichs beim Umsortieren (wie der Leuchtrand eines Ablageziels). */
 const DROP_LINE = "#22D3EE";
 const DRAG_THRESHOLD = 6;
@@ -140,21 +161,23 @@ export class MindmapEngine {
   private selectedKey: string | null = null;
   private dropKey: string | null = null;
   private dropZone: DropZone = "into";
+  /** Markierte Karten; zieht man eine davon, wandern alle mit. */
+  private markedKeys: ReadonlySet<string> = new Set();
+  private markMode = false;
+  /** Leuchtrahmen der markierten und der gerade vom Rahmen erfassten Karten. */
+  private markGlows = new Map<string, Glow>();
+  /** Aufgespannter Rahmen: das Element, die Knoten darin und davon jene, die beim Loslassen markiert werden. */
+  private frameEl: HTMLDivElement;
+  private frameNodes: LayoutNode[] = [];
+  private frameKeys: ReadonlySet<string> = new Set();
   /** Karten, die zur Suche passen (null = es wird nicht gesucht). */
   private searchKeys: ReadonlySet<string> | null = null;
   /** Wie stark die Suche gerade wirkt (blendet weich ein und aus). */
   private searchFade = 0;
   /** Strich über bzw. unter einer Karte: Hier wird der gezogene Knoten eingereiht. */
   private insertBar: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private draggingKey: string | null = null;
-  private pressed: {
-    key: string | null;
-    action: CardAction | null;
-    x: number;
-    y: number;
-    pointerId: number;
-    dragging: boolean;
-  } | null = null;
+  private draggingKeys: ReadonlySet<string> = new Set();
+  private pressed: Press | null = null;
   private overlayEl: HTMLElement | null = null;
   private camAnim: {
     fromPos: THREE.Vector3;
@@ -229,20 +252,11 @@ export class MindmapEngine {
       depthWrite: false,
     });
 
-    const makeGlow = (colors: [string, string, string], opacity = 1): Glow => {
-      const mesh = new THREE.Mesh(
-        this.unitPlane,
-        new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, opacity, side: THREE.DoubleSide }),
-      );
-      mesh.visible = false;
-      mesh.renderOrder = 5;
-      return { mesh, texKey: null, key: null, colors };
-    };
     this.glows = {
-      highlight: makeGlow(["#7C3AED", "#3B2E63", "#A78BFA"]),
-      selected: makeGlow(["rgba(124,58,237,0.7)", "#3B2E63", "#DDD6FE"]),
-      drop: makeGlow(["#0891B2", "#164E63", "#22D3EE"]),
-      pulse: makeGlow(["#7C3AED", "#3B2E63", "#A78BFA"]),
+      highlight: this.makeGlow(["#7C3AED", "#3B2E63", "#A78BFA"]),
+      selected: this.makeGlow(SELECTED_GLOW),
+      drop: this.makeGlow(["#0891B2", "#164E63", "#22D3EE"]),
+      pulse: this.makeGlow(["#7C3AED", "#3B2E63", "#A78BFA"]),
     };
 
     this.insertBar = new THREE.Mesh(
@@ -251,6 +265,12 @@ export class MindmapEngine {
     );
     this.insertBar.visible = false;
     this.insertBar.renderOrder = 6;
+    this.insertBar.userData.overlay = true;
+
+    this.frameEl = document.createElement("div");
+    this.frameEl.className = "stage-frame";
+    this.frameEl.hidden = true;
+    container.appendChild(this.frameEl);
 
     const canvas = this.renderer.domElement;
     canvas.addEventListener("pointerdown", this.onPointerDown, { capture: true });
@@ -296,12 +316,23 @@ export class MindmapEngine {
     this.applyEdgeHighlight();
   }
 
-  /** Ziel beim Ziehen: «into» umrandet die Karte, «before»/«after» zeigen einen Strich darüber bzw. darunter. */
+  /** Markierte Karten umranden. Zieht man eine davon, wandern alle mit. */
+  setMarked(keys: ReadonlySet<string>) {
+    this.markedKeys = keys;
+    this.placeMarks();
+  }
+
+  /** Markier-Modus: Klicken markiert und Ziehen spannt einen Rahmen auf, wie sonst mit Shift, Cmd oder Ctrl. */
+  setMarkMode(on: boolean) {
+    this.markMode = on;
+  }
+
   /** Suche: Nur diese Karten bleiben hell, alle übrigen Knoten werden abgedunkelt. null hebt das auf. */
   setSearch(keys: ReadonlySet<string> | null) {
     this.searchKeys = keys;
   }
 
+  /** Ziel beim Ziehen: «into» umrandet die Karte, «before»/«after» zeigen einen Strich darüber bzw. darunter. */
   setDropTarget(key: string | null, zone: DropZone = "into") {
     if (key === this.dropKey && zone === this.dropZone) return;
     this.dropKey = key;
@@ -357,6 +388,7 @@ export class MindmapEngine {
 
   dispose() {
     this.disposed = true;
+    this.abortPress();
     cancelAnimationFrame(this.raf);
     this.resizeObserver.disconnect();
     const canvas = this.renderer.domElement;
@@ -371,8 +403,9 @@ export class MindmapEngine {
     canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     for (const v of this.views.values()) this.disposeView(v);
     this.views.clear();
-    for (const glow of Object.values(this.glows)) glow.mesh.material.dispose();
+    for (const glow of [...Object.values(this.glows), ...this.markGlows.values()]) glow.mesh.material.dispose();
     this.insertBar.material.dispose();
+    this.frameEl.remove();
     this.controls.dispose();
     this.grid.geometry.dispose();
     this.grid.material.dispose();
@@ -493,11 +526,9 @@ export class MindmapEngine {
 
   private clearView(view: BoardView, releaseTextures = true) {
     for (const child of [...view.content.children]) {
-      if (Object.values(this.glows).some((g) => g.mesh === child)) {
-        view.content.remove(child);
-        continue;
-      }
       view.content.remove(child);
+      // Leuchtrahmen und Einfüge-Strich gehören der Szene: Sie bleiben erhalten und werden danach neu platziert.
+      if (child.userData.overlay) continue;
       const obj = child as THREE.Mesh | Line2 | THREE.Points;
       if (obj.geometry && obj.geometry !== this.unitPlane) obj.geometry.dispose();
       const mat = (obj as THREE.Mesh).material as THREE.Material | undefined;
@@ -691,6 +722,17 @@ export class MindmapEngine {
     return null;
   }
 
+  private makeGlow(colors: GlowColors): Glow {
+    const mesh = new THREE.Mesh(
+      this.unitPlane,
+      new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    mesh.visible = false;
+    mesh.renderOrder = 5;
+    mesh.userData.overlay = true;
+    return { mesh, texKey: null, key: null, colors };
+  }
+
   private placeGlow(glow: Glow, key: string | null) {
     glow.key = key;
     const found = key ? this.findCard(key) : null;
@@ -713,6 +755,22 @@ export class MindmapEngine {
     glow.mesh.position.set(card.mesh.position.x, card.mesh.position.y, 1.6);
     view.content.add(glow.mesh);
     glow.mesh.visible = true;
+  }
+
+  /** Umrandet die markierten Karten und jene, die der aufgespannte Rahmen gerade erfasst. */
+  private placeMarks() {
+    const keys = new Set([...this.markedKeys, ...this.frameKeys]);
+    for (const [key, glow] of this.markGlows) {
+      if (keys.has(key)) continue;
+      this.placeGlow(glow, null);
+      glow.mesh.material.dispose();
+      this.markGlows.delete(key);
+    }
+    for (const key of keys) {
+      const glow = this.markGlows.get(key) ?? this.makeGlow(SELECTED_GLOW);
+      this.markGlows.set(key, glow);
+      this.placeGlow(glow, key);
+    }
   }
 
   private placeDrop() {
@@ -741,6 +799,7 @@ export class MindmapEngine {
       this.glows.highlight,
       this.highlightKey && this.highlightKey !== this.selectedKey ? this.highlightKey : null,
     );
+    this.placeMarks();
     this.placeDrop();
     if (performance.now() < this.pulseUntil) this.placeGlow(this.glows.pulse, this.glows.pulse.key);
     this.applyEdgeHighlight();
@@ -765,14 +824,13 @@ export class MindmapEngine {
     }
   }
 
-  /** Soll die Karte wegen der Suche abgedunkelt sein? Board-Karten und der gewählte Knoten bleiben hell. */
+  /** Soll die Karte wegen der Suche abgedunkelt sein? Board-Karten, gewählte und markierte Knoten bleiben hell. */
   private dimTarget(node: LayoutNode) {
     if (!this.searchKeys || node.kind === "root" || node.key === this.selectedKey) return 0;
-    return this.searchKeys.has(node.key) ? 0 : 1;
+    return this.searchKeys.has(node.key) || this.markGlows.has(node.key) ? 0 : 1;
   }
 
   private applyOpacity(view: BoardView) {
-    const dragging = this.draggingKey;
     // Verbindungen und Lichtpunkte treten während der Suche zurück, damit die Treffer hervorstechen.
     const lines = 1 - 0.6 * this.searchFade;
     for (const m of view.fadeMaterials) {
@@ -782,7 +840,7 @@ export class MindmapEngine {
     for (const card of view.cards.values()) {
       const base = (card.mesh.material.userData.base as number | undefined) ?? 1;
       const search = 1 - 0.78 * card.dim;
-      card.mesh.material.opacity = base * view.opacity * search * (card.node.key === dragging ? 0.35 : 1);
+      card.mesh.material.opacity = base * view.opacity * search * (this.draggingKeys.has(card.node.key) ? 0.35 : 1);
     }
   }
 
@@ -792,12 +850,17 @@ export class MindmapEngine {
     return this.pickHit(clientX, clientY)?.card ?? null;
   }
 
+  /** Richtet den Strahl auf einen Bildschirmpunkt. */
+  private aim(clientX: number, clientY: number, rect = this.renderer.domElement.getBoundingClientRect()) {
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+  }
+
   /** Karte unter dem Punkt und, falls getroffen, das Zeichen darauf. */
   private pickHit(clientX: number, clientY: number): { card: CardView; action: CardAction | null; fy: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.aim(clientX, clientY, rect);
     const meshes: THREE.Object3D[] = [];
     const lookup = new Map<THREE.Object3D, CardView>();
     for (const view of this.views.values()) {
@@ -821,7 +884,9 @@ export class MindmapEngine {
       : { kind: "node", nodeId: node.nodeId!, boardId: node.boardId };
   }
 
-  private setHover(card: CardView | null, action: CardAction | null = null) {
+  /** marks: Ein Klick würde markieren, dann zählt die ganze Karte und nicht ihre Zeichen. */
+  private setHover(card: CardView | null, action: CardAction | null = null, marks = this.markMode) {
+    if (marks) action = null;
     const key = card?.node.key ?? null;
     if (key !== this.hoverKey) {
       const previous = this.hoverKey ? this.findCard(this.hoverKey) : null;
@@ -834,9 +899,18 @@ export class MindmapEngine {
     const found = card ? this.findCard(card.node.key) : null;
     if (found) this.setCardHot(found.view, found.card, this.hoverAction);
     const canvas = this.renderer.domElement;
-    canvas.style.cursor = action ? "pointer" : card ? (card.node.kind === "root" ? "pointer" : "grab") : "";
+    canvas.style.cursor = this.cursorFor(card?.node ?? null, action, marks);
     const label = card && action ? actionLabel(card.node, action) : "";
     if (canvas.title !== label) canvas.title = label;
+  }
+
+  private cursorFor(node: LayoutNode | null, action: CardAction | null, marks: boolean) {
+    if (marks) {
+      if (!node || node.kind === "root") return "crosshair";
+      return this.markedKeys.has(node.key) ? "grab" : "pointer";
+    }
+    if (!node) return "";
+    return action || node.kind === "root" ? "pointer" : "grab";
   }
 
   /** Hebt ein Zeichen der Karte hervor (eigene Textur-Variante) oder nimmt die Hervorhebung zurück. */
@@ -863,18 +937,45 @@ export class MindmapEngine {
     this.setHover(found.card, valid);
   }
 
+  /** Markiert ein Klick bzw. Ziehen gerade, statt auszuwählen und zu verschieben? */
+  private marksOn(e: MouseEvent) {
+    return this.markMode || e.shiftKey || e.metaKey || e.ctrlKey;
+  }
+
+  /** Hält die Kamera an. Bei Berührung verfolgt die Steuerung den Finger trotzdem, damit ein zweiter zoomen kann. */
+  private holdCamera(e: PointerEvent) {
+    if (e.pointerType === "touch") this.controls.touches.ONE = null;
+    else this.controls.enabled = false;
+  }
+
+  private freeCamera() {
+    this.controls.enabled = true;
+    this.controls.touches.ONE = THREE.TOUCH.PAN;
+  }
+
   private onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    if (!e.isPrimary) {
+      // Zweiter Finger: Ab jetzt verschiebt und zoomt er die Ansicht. Gezogene Knoten bleiben am ersten Finger.
+      if (!(this.pressed?.dragging && this.pressed.drag === "nodes")) this.abortPress();
+      return;
+    }
+    // Falls das Loslassen verloren ging (z. B. beim Wechsel in eine andere App).
+    this.abortPress();
     const hit = this.pickHit(e.clientX, e.clientY);
-    const card = hit?.card ?? null;
-    // Auf einer Karte übernimmt die Szene das Ziehen, nicht die Kamerasteuerung.
-    if (card) {
-      this.controls.enabled = false;
+    const node = hit?.card.node ?? null;
+    const marks = this.marksOn(e);
+    // Auf einer Karte und beim Markieren übernimmt die Szene das Ziehen, nicht die Kamerasteuerung.
+    if (node || marks) {
+      this.holdCamera(e);
       this.renderer.domElement.setPointerCapture(e.pointerId);
     }
     this.pressed = {
-      key: card?.node.key ?? null,
+      key: node?.key ?? null,
       action: hit?.action ?? null,
+      marks,
+      // Beim Markieren verschiebt nur eine schon markierte Karte, überall sonst beginnt ein Rahmen.
+      drag: marks && !(node && this.markedKeys.has(node.key)) ? "frame" : node && node.kind !== "root" ? "nodes" : null,
       x: e.clientX,
       y: e.clientY,
       pointerId: e.pointerId,
@@ -884,58 +985,171 @@ export class MindmapEngine {
 
   private onPointerMove = (e: PointerEvent) => {
     const p = this.pressed;
-    if (p && p.pointerId === e.pointerId && p.key) {
-      const found = this.findCard(p.key);
-      const draggable = found && found.card.node.kind !== "root";
-      if (!p.dragging && draggable && Math.hypot(e.clientX - p.x, e.clientY - p.y) > DRAG_THRESHOLD) {
-        p.dragging = true;
-        this.draggingKey = p.key;
-        this.setHover(null);
-        this.renderer.domElement.style.cursor = "grabbing";
-        this.callbacks.onDragStart(found.card.node.nodeId!, e.clientX, e.clientY);
-      }
-      if (p.dragging) {
-        this.callbacks.onDragMove(e.clientX, e.clientY);
-        return;
-      }
-    }
     if (!p) {
+      if (e.pointerType === "touch") return;
       const hit = this.pickHit(e.clientX, e.clientY);
-      this.setHover(hit?.card ?? null, hit?.action ?? null);
+      this.setHover(hit?.card ?? null, hit?.action ?? null, this.marksOn(e));
+      return;
     }
+    if (p.pointerId !== e.pointerId || !p.drag) return;
+    if (!p.dragging && Math.hypot(e.clientX - p.x, e.clientY - p.y) > DRAG_THRESHOLD) this.startDrag(p, e);
+    if (!p.dragging) return;
+    if (p.drag === "frame") this.updateFrame(p, e);
+    else this.callbacks.onDragMove(e.clientX, e.clientY);
   };
 
-  private finishPress(e: PointerEvent, cancelled: boolean) {
-    const p = this.pressed;
-    this.pressed = null;
-    this.controls.enabled = true;
-    if (!p || p.pointerId !== e.pointerId) return;
-    if (p.key && this.renderer.domElement.hasPointerCapture(e.pointerId)) {
-      this.renderer.domElement.releasePointerCapture(e.pointerId);
+  private startDrag(p: Press, e: PointerEvent) {
+    const canvas = this.renderer.domElement;
+    if (p.drag === "frame") {
+      p.dragging = true;
+      this.camAnim = null;
+      this.setHover(null);
+      canvas.style.cursor = "crosshair";
+      window.addEventListener("keydown", this.onFrameKey, { capture: true });
+      return;
     }
+    const node = p.key ? this.findCard(p.key)?.card.node : undefined;
+    if (!node) return;
+    p.dragging = true;
+    this.controls.enabled = false;
+    this.draggingKeys = this.markedKeys.has(node.key) ? this.markedKeys : new Set([node.key]);
+    this.setHover(null);
+    canvas.style.cursor = "grabbing";
+    this.callbacks.onDragStart(node.nodeId!, e.clientX, e.clientY);
+  }
+
+  private finishPress(e: PointerEvent) {
+    const p = this.pressed;
+    if (!p || p.pointerId !== e.pointerId) return;
+    this.releasePress(p);
     if (p.dragging) {
-      this.draggingKey = null;
-      this.renderer.domElement.style.cursor = "";
-      if (cancelled) this.callbacks.onDragCancel();
+      if (p.drag === "frame") this.finishFrame(true);
       else this.callbacks.onDragEnd(e.clientX, e.clientY);
       return;
     }
-    if (cancelled) return;
-    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) <= DRAG_THRESHOLD) {
-      const found = p.key ? this.findCard(p.key) : null;
-      if (found && p.action) this.callbacks.onCardAction(this.selectionOf(found.card.node), p.action);
-      else this.callbacks.onSelect(found ? this.selectionOf(found.card.node) : null);
-    }
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > DRAG_THRESHOLD) return;
+    const node = p.key ? this.findCard(p.key)?.card.node : undefined;
+    if (p.marks) {
+      if (node?.nodeId != null) this.callbacks.onMark(node.nodeId);
+    } else if (node && p.action) this.callbacks.onCardAction(this.selectionOf(node), p.action);
+    else this.callbacks.onSelect(node ? this.selectionOf(node) : null);
   }
 
-  private onPointerUp = (e: PointerEvent) => this.finishPress(e, false);
-  private onPointerCancel = (e: PointerEvent) => this.finishPress(e, true);
+  /** Verwirft den laufenden Klick, Rahmen oder das Ziehen von Knoten. */
+  private abortPress() {
+    const p = this.pressed;
+    if (!p) return;
+    this.releasePress(p);
+    if (!p.dragging) return;
+    if (p.drag === "frame") this.finishFrame(false);
+    else this.callbacks.onDragCancel();
+  }
+
+  private releasePress(p: Press) {
+    this.pressed = null;
+    this.draggingKeys = new Set();
+    this.freeCamera();
+    const canvas = this.renderer.domElement;
+    if (canvas.hasPointerCapture(p.pointerId)) canvas.releasePointerCapture(p.pointerId);
+    if (p.dragging) canvas.style.cursor = "";
+  }
+
+  // --- Rahmen zum Markieren --------------------------------------------------------------------
+
+  private updateFrame(p: Press, e: PointerEvent) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const style = this.frameEl.style;
+    style.left = `${Math.min(p.x, e.clientX) - rect.left}px`;
+    style.top = `${Math.min(p.y, e.clientY) - rect.top}px`;
+    style.width = `${Math.abs(e.clientX - p.x)}px`;
+    style.height = `${Math.abs(e.clientY - p.y)}px`;
+    this.frameEl.hidden = false;
+
+    const marked = this.markedBoard();
+    this.frameNodes = this.nodesInFrame(this.cardPlanePoint(p.x, p.y), this.cardPlanePoint(e.clientX, e.clientY), marked);
+    const keys = this.frameNodes.filter((n) => marked === null || n.boardId === marked).map((n) => n.key);
+    if (keys.length === this.frameKeys.size && keys.every((key) => this.frameKeys.has(key))) return;
+    this.frameKeys = new Set(keys);
+    this.placeMarks();
+  }
+
+  private finishFrame(mark: boolean) {
+    window.removeEventListener("keydown", this.onFrameKey, { capture: true });
+    this.frameEl.hidden = true;
+    const ids = this.frameNodes.map((n) => n.nodeId!);
+    // Die erfassten Karten leuchten weiter, bis React die neue Markierung meldet (sonst flackern sie kurz).
+    if (mark) this.markedKeys = new Set([...this.markedKeys, ...this.frameKeys]);
+    this.frameNodes = [];
+    this.frameKeys = new Set();
+    this.placeMarks();
+    if (mark && ids.length > 0) this.callbacks.onMarkFrame(ids);
+  }
+
+  /** Esc bricht nur den Rahmen ab, die bisherige Markierung bleibt. */
+  private onFrameKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.abortPress();
+  };
+
+  /** Punkt auf der Höhe der Karten, der an dieser Stelle des Bildschirms liegt. */
+  private cardPlanePoint(clientX: number, clientY: number) {
+    this.aim(clientX, clientY);
+    const { origin, direction } = this.raycaster.ray;
+    return origin.clone().addScaledVector(direction, (1 - origin.z) / direction.z);
+  }
+
+  private markedBoard(): number | null {
+    for (const key of this.markedKeys) {
+      const found = this.findCard(key);
+      if (found) return found.view.boardId;
+    }
+    return null;
+  }
+
+  /**
+   * Knoten, die der Rahmen berührt, immer nur aus einer Mindmap (nur solche lassen sich zusammen verschieben):
+   * aus der mit den schon markierten Knoten, sonst aus der, die dem Startpunkt am nächsten liegt.
+   */
+  private nodesInFrame(from: THREE.Vector3, to: THREE.Vector3, marked: number | null): LayoutNode[] {
+    const minX = Math.min(from.x, to.x);
+    const maxX = Math.max(from.x, to.x);
+    const minY = Math.min(from.y, to.y);
+    const maxY = Math.max(from.y, to.y);
+    let best: { nodes: LayoutNode[]; distance: number } | null = null;
+    for (const view of this.views.values()) {
+      if (view.removing || !view.layout) continue;
+      const { width, height } = view.layout;
+      const left = view.group.position.x - width / 2;
+      const top = view.group.position.y + height / 2;
+      const nodes = view.layout.nodes.filter(
+        (n) =>
+          n.kind !== "root" &&
+          left + n.x < maxX &&
+          left + n.x + n.w > minX &&
+          top - n.y > minY &&
+          top - n.y - n.h < maxY,
+      );
+      if (nodes.length === 0) continue;
+      const distance = view.boardId === marked ? -1 : Math.max(0, Math.abs(from.y - view.group.position.y) - height / 2);
+      if (!best || distance < best.distance) best = { nodes, distance };
+    }
+    return best?.nodes ?? [];
+  }
+
+  private onPointerUp = (e: PointerEvent) => this.finishPress(e);
+  private onPointerCancel = (e: PointerEvent) => {
+    if (this.pressed?.pointerId === e.pointerId) this.abortPress();
+  };
   private onPointerLeave = () => {
     if (!this.pressed) this.setHover(null);
   };
 
   private onDoubleClick = (e: MouseEvent) => {
     const hit = this.pickHit(e.clientX, e.clientY);
+    // Beim Markieren zählen die beiden Klicks einzeln.
+    if (hit && this.marksOn(e)) return;
     // Doppelklick auf ein Zeichen: Die beiden Klicks wurden schon als Aktionen behandelt.
     if (hit?.action) return;
     if (hit) this.callbacks.onDoubleClick(this.selectionOf(hit.card.node));
@@ -1033,7 +1247,7 @@ export class MindmapEngine {
       }
       this.applyOpacity(view);
       for (const card of view.cards.values()) {
-        const active = card.node.key === this.hoverKey && !this.draggingKey ? 1 : 0;
+        const active = card.node.key === this.hoverKey && this.draggingKeys.size === 0 ? 1 : 0;
         card.hover += (active - card.hover) * Math.min(1, k * 1.6);
         const s = 1 + 0.045 * card.hover;
         card.mesh.scale.set(card.node.w * s, card.node.h * s, 1);

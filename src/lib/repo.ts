@@ -7,6 +7,7 @@ import {
   type Board,
   type ChecklistItem,
   type MindNode,
+  type NodeMove,
   type Role,
   type Status,
   type Task,
@@ -239,6 +240,54 @@ export async function updateNode(
       );
     }
     await client.query("UPDATE boards SET updated_at = now() WHERE id = $1", [node.board_id]);
+  });
+}
+
+/** Verschiebt einen oder mehrere Knoten eines Boards in einem Schritt: entweder alle oder keinen. */
+export async function moveNodes(viewer: Viewer, moves: NodeMove[]): Promise<void> {
+  const ids = moves.map((m) => m.id);
+  const parentIds = moves.flatMap((m) => m.parentId ?? []);
+  await transaction(async (client) => {
+    // Immer in derselben Reihenfolge sperren, damit sich zwei gleichzeitige Verschiebungen nicht gegenseitig blockieren.
+    const { rows } = await client.query<{ id: number; board_id: number }>(
+      `SELECT n.id, n.board_id FROM nodes n
+        WHERE n.id = ANY($1::int[]) AND ${visible("n.board_id", "$2::boolean", "$3::int")}
+        ORDER BY n.id FOR NO KEY UPDATE`,
+      [[...ids, ...parentIds], viewer.role === "admin", viewer.id],
+    );
+    const boardOf = new Map(rows.map((r) => [r.id, r.board_id]));
+    if (ids.some((id) => !boardOf.has(id))) throw new HttpError(404, "Knoten nicht gefunden");
+    const boardId = boardOf.get(ids[0]);
+    if ([...ids, ...parentIds].some((id) => boardOf.get(id) !== boardId)) {
+      throw new HttpError(400, "Knoten lassen sich nur innerhalb ihres Boards verschieben.");
+    }
+
+    await client.query(
+      `UPDATE nodes n
+          SET position = m.position,
+              parent_id = CASE WHEN m.reparent THEN m.parent_id ELSE n.parent_id END
+         FROM unnest($1::int[], $2::float8[], $3::boolean[], $4::int[]) AS m(id, position, reparent, parent_id)
+        WHERE n.id = m.id`,
+      [
+        ids,
+        moves.map((m) => m.position),
+        moves.map((m) => m.parentId !== undefined),
+        moves.map((m) => m.parentId ?? null),
+      ],
+    );
+    // Erst danach auf Zyklen prüfen: Das UPDATE sperrt das Board, so sieht die Prüfung auch, was jemand gleichzeitig
+    // verschoben hat (A unter B, während B unter A wandert).
+    await client.query("UPDATE boards SET updated_at = now() WHERE id = $1", [boardId]);
+    const cyclic = await client.query(
+      `WITH RECURSIVE up AS (
+         SELECT n.id AS start, n.parent_id AS id FROM nodes n WHERE n.id = ANY($1::int[])
+         UNION
+         SELECT up.start, p.parent_id FROM up JOIN nodes p ON p.id = up.id
+       )
+       SELECT 1 FROM up WHERE id = start LIMIT 1`,
+      [ids],
+    );
+    if (cyclic.rowCount) throw new HttpError(400, "Ein Knoten kann nicht unter sich selbst verschoben werden.");
   });
 }
 

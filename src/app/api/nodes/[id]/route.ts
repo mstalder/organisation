@@ -8,7 +8,8 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   const id = await idParam(ctx);
   await nodeAccess(user, id);
   const body = await readJson(req);
-  // Ein neuer Titel benennt auch den verknüpften Task um.
+  // Ein neuer Titel benennt auch den verknüpften Task um. parentId und position schicken nur noch offene Tabs mit
+  // einer älteren Version; verschoben wird sonst mit PATCH /api/nodes.
   await updateNode(
     id,
     {

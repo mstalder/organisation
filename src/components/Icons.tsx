@@ -177,6 +177,14 @@ export const TargetIcon = (p: IconProps) => (
   </svg>
 );
 
+/** Mehrere markieren: gestrichelter Rahmen mit Haken. */
+export const MarkIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <rect x="3.5" y="3.5" width="17" height="17" rx="2.5" strokeDasharray="3.4 3" />
+    <path d="M8 12.2l2.8 2.8L16 9.5" />
+  </svg>
+);
+
 export const ExpandIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />

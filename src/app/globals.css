@@ -970,6 +970,83 @@ html[data-resizing="column"] * {
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
+/* Mehrere Knoten markieren: Knopf neben dem «+», beim Markieren steht dort die Leiste. */
+.stage-mark {
+  position: absolute;
+  left: 60px;
+  bottom: 12px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid #34344a;
+  border-radius: 50%;
+  background: #1f1f2b;
+  color: var(--text-2);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+.stage-mark:hover {
+  background: #2c2c3c;
+  color: #fff;
+}
+.mark-dock {
+  /* Abfragecontainer: Der Hinweis erscheint nur, wenn die Bühne breit genug ist. */
+  container-type: inline-size;
+  position: absolute;
+  left: 60px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 4;
+  pointer-events: none;
+}
+.mark-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 4px 5px 4px 12px;
+  border: 1px solid #34344a;
+  border-radius: 10px;
+  background: #1f1f2b;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+/* Beim Ziehen die Karten darunter sehen: Auch dort lässt sich ablegen. */
+.is-dragging .mark-bar {
+  opacity: 0.2;
+}
+.mark-icon {
+  flex: none;
+  margin-right: 4px;
+  color: var(--accent-border);
+}
+.mark-hint {
+  margin: 0 4px;
+  color: var(--faint);
+  font-weight: 500;
+  white-space: nowrap;
+}
+@container (max-width: 430px) {
+  .mark-hint {
+    display: none;
+  }
+}
+/* Rahmen, der mehrere Knoten markiert (Position und Grösse setzt die Mindmap-Szene) */
+.stage-frame {
+  position: absolute;
+  z-index: 2;
+  border: 1px solid var(--accent-border);
+  border-radius: 3px;
+  background: rgba(124, 58, 237, 0.14);
+  pointer-events: none;
+}
 .stage-loading {
   position: absolute;
   inset: 0;
@@ -1004,7 +1081,13 @@ html[data-resizing="column"] * {
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
   white-space: nowrap;
 }
-.node-toolbar button.tb {
+/* Shift, Cmd oder Ctrl gedrückt: Die Leiste gibt die Karten darunter zum Markieren frei. */
+.stage:hover .node-toolbar[data-aside] .node-toolbar-inner {
+  opacity: 0.12;
+  pointer-events: none;
+}
+.node-toolbar button.tb,
+.mark-bar button.tb {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1018,7 +1101,8 @@ html[data-resizing="column"] * {
   font-weight: 600;
   cursor: pointer;
 }
-.node-toolbar button.tb:hover {
+.node-toolbar button.tb:hover,
+.mark-bar button.tb:hover {
   background: #2c2c3c;
   color: #fff;
 }
@@ -1026,7 +1110,8 @@ html[data-resizing="column"] * {
   background: var(--accent);
   color: #fff;
 }
-.node-toolbar button.tb:disabled {
+.node-toolbar button.tb:disabled,
+.mark-bar button.tb:disabled {
   opacity: 0.35;
   cursor: default;
   pointer-events: none;
@@ -1040,7 +1125,8 @@ html[data-resizing="column"] * {
 .node-toolbar button.tb.done {
   color: #34d399;
 }
-.node-toolbar .tb-sep {
+.node-toolbar .tb-sep,
+.mark-bar .tb-sep {
   width: 1px;
   height: 18px;
   background: #34344a;
@@ -2152,6 +2238,8 @@ html[data-resizing="column"] * {
   flex-direction: column;
   gap: 8px;
   align-items: flex-end;
+  /* Auf dem Handy liegen die Meldungen über der Mindmap: Gesten gehen durch sie hindurch. */
+  pointer-events: none;
 }
 .toast {
   max-width: 380px;

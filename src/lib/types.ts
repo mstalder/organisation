@@ -49,6 +49,13 @@ export interface MindNode {
   position: number;
 }
 
+/** Neue Stelle eines Knotens in seiner Mindmap. Ohne parentId bleibt er unter dem bisherigen Elternknoten. */
+export interface NodeMove {
+  id: number;
+  parentId?: number | null;
+  position: number;
+}
+
 export interface ChecklistItem {
   id: string;
   text: string;
