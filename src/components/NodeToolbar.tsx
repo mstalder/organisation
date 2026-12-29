@@ -43,7 +43,7 @@ interface Props {
   onAddToChecklist(): void;
   /** Ziel für eine Verbindung wählen. */
   onConnect(): void;
-  /** Zettel «Claude-Input» öffnen bzw. schliessen (null: Es gibt nichts zusammenzufassen). */
+  /** Zettel «Claude-Input» öffnen bzw. schliessen (null: Es gibt keine Unterknoten). */
   onToggleNote: (() => void) | null;
   noteOpen: boolean;
   onToggleFold(): void;
@@ -229,7 +229,7 @@ export default function NodeToolbar(props: Props) {
                   className={`tb${props.noteOpen ? " listed" : ""}`}
                   onClick={props.onToggleNote}
                   aria-pressed={props.noteOpen}
-                  title="Unterknoten kurz zusammenfassen, als Input für Claude"
+                  title="Unterknoten als Text für Claude, zum Kopieren"
                 >
                   <SummaryIcon size={14} />
                   Claude-Input

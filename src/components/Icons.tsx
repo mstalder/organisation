@@ -101,7 +101,7 @@ export const OriginIcon = (p: IconProps) => (
   </svg>
 );
 
-/** Text für Claude: Zeilen, die zusammengefasst werden. */
+/** Unterknoten als Text für Claude. */
 export const SummaryIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M4 6h16M4 11h16M4 16h7" />

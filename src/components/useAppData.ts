@@ -101,10 +101,7 @@ export function useAppData(initial: AppState) {
   /** Nur lokal ändern, z. B. temporäre IDs nach dem Anlegen durch die echten ersetzen. */
   const setLocal = useCallback((fn: (s: AppState) => AppState) => setState(fn), []);
 
-  /** Wartet, bis alle bisherigen Änderungen auf dem Server sind. */
-  const saved = useCallback(() => queue.current, []);
-
-  return { state, mutate, refresh, saved, toast, toasts, dismissToast, setLocal };
+  return { state, mutate, refresh, toast, toasts, dismissToast, setLocal };
 }
 
 const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "";

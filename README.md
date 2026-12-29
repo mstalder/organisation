@@ -46,17 +46,6 @@ Tipp: Die Region der Vercel Functions sollte zur Region der Neon-Datenbank passe
 einen Umweg. Zurzeit laufen beide in Frankfurt (`fra1` bzw. AWS eu-central-1).
 Neue Migrationen laufen nach dem Deploy beim ersten Datenbankzugriff automatisch.
 
-### Claude einrichten
-
-«Claude-Input» in der Mindmap ruft Claude auf (Modell `claude-opus-5-6`, siehe [src/lib/claude.ts](src/lib/claude.ts)).
-Dafür gibt es zwei Wege:
-
-- **Eigener Schlüssel:** auf Vercel `ANTHROPIC_API_KEY` eintragen und neu deployen. Bezahlt wird bei Anthropic.
-- **AI Gateway von Neon:** Ohne eigenen Schlüssel nimmt die App `NEON_AI_GATEWAY_BASE_URL` und `NEON_AI_GATEWAY_TOKEN`.
-  Beide setzt die Neon-Integration. In der Neon-Konsole braucht es unter «Billing» ein Guthaben («AI gateway credits»).
-
-Fehlt der Zugang oder das Guthaben, sagt es der Zettel. Alles andere läuft auch ohne Claude.
-
 ## Einbettung im Portal
 
 Das Ideen-Board darf im [Portal](https://github.com/mstalder/portal) per iframe angezeigt werden, sonst nirgends.
@@ -153,13 +142,14 @@ Weitere Befehle: `npm run build`, `npm run lint`.
     lässt sich nur das Original. Wird es gelöscht, verschwinden auch seine Spiegel.
   - Verbinden geht auch über Boards hinweg. Die Verbindung sieht nur, wer beide Boards sieht. Zwei Knoten lassen sich
     nur einmal verbinden, egal in welcher Richtung.
-- **Claude-Input:** Hat ein Knoten Unterknoten, macht Claude daraus einen kurzen Auftrag, zum Beispiel für eine
-  Korrektur. «Claude-Input» in der Knotenleiste zeigt ihn auf einem Zettel unter dem Knoten: bei Bedarf anpassen,
-  «Kopieren» und in Claude einfügen.
-  - Erledigte Unterknoten (Task erledigt oder in der Checkliste abgehakt) lässt er weg, ausser alle sind erledigt.
-    Beschreibungen und offene Checklistenpunkte ihrer Tasks fliessen ein, Spiegelknoten nicht.
-  - Haben sich die Unterknoten seither geändert, steht unten «Veraltet»; ein Klick darauf fasst neu zusammen.
-  - Der Text bleibt, bis die Seite neu lädt. Gespeichert wird er nicht.
+- **Claude-Input:** Hat ein Knoten Unterknoten, macht die App daraus einen Auftrag für eine Korrektur mit Claude.
+  «Claude-Input» in der Knotenleiste zeigt den Text auf einem Zettel unter dem Knoten: bei Bedarf anpassen, «Kopieren»
+  und in Claude einfügen. Die App selbst schickt nichts an Claude.
+  - Jeder Unterknoten ist ein Punkt, mit Beschreibung und offenen Checklistenpunkten seines Tasks. Erledigte (Task
+    erledigt oder in der Checkliste abgehakt) fehlen, ausser alle sind erledigt. Spiegelknoten fehlen immer.
+  - Ändern sich die Unterknoten, ändert sich der Text mit. Einen von Hand angepassten lässt die App stehen und weist
+    darauf hin; «Zurücksetzen» verwirft die Anpassung.
+  - Angepasste Texte bleiben, bis die Seite neu lädt. Gespeichert werden sie nicht.
 - **Knoten löschen:** Hängen Tasks am Knoten oder an seinen Unterknoten, fragt die App, ob sie mitgelöscht werden sollen.
   Sonst bleiben sie ohne Verknüpfung im Board.
 - **Zu- und Aufklappen:** Knoten mit Unterknoten zeigen rechts ein «‹». Ein Klick blendet den ganzen Zweig aus,
@@ -201,7 +191,7 @@ src/
     NodeToolbar.tsx          Leiste über dem gewählten Knoten
     MirrorBar.tsx            Leiste über einem gewählten Spiegelknoten
     MarkBar.tsx              Leiste für mehrere markierte Knoten
-    ClaudeNote.tsx           Zettel «Claude-Input»; die Texte dazu hält useClaudeInput.ts
+    ClaudeNote.tsx           Zettel «Claude-Input»
     RichText.tsx             Beschreibung als Absätze, Listen, Links und Formatierung (nie als HTML)
     DescriptionEditor.tsx    Beschreibung bearbeiten: Feld mit Leiste für fett, kursiv, unterstrichen, Farbe, Listen
     AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
@@ -218,8 +208,7 @@ src/
     richtext.ts              Textformat der Beschreibung: **fett**, *kursiv*, __unterstrichen__, {rot:Farbe}, Listen
     search.ts                Suche: Vergleichsform (ohne Akzente), Wortabgleich, Suchtext eines Tasks
     checklist.ts             Knoten als Punkt in der Checkliste des übergeordneten Tasks
-    outline.ts               Unterknoten eines Knotens als Text für Claude
-    claude.ts                Anfrage an Claude und verständliche Fehlermeldungen
+    claudeInput.ts           Unterknoten eines Knotens als Text für Claude
     http.ts                  Validierung, Fehlerbehandlung, Origin-Prüfung
 ```
 
@@ -233,9 +222,6 @@ src/
   «nicht gefunden» (Prüfung in jeder API-Route, siehe `boardAccess`, `nodeAccess`, `taskAccess` und `moveNodes`
   in src/lib/repo.ts).
 - Pro Konto speichert die App die Zeitpunkte der letzten 10 Logins, keine IP-Adressen oder Geräte.
-- «Claude-Input» schickt beim Öffnen des Zettels Titel und Pfad des Knotens, seine Unterknoten sowie Beschreibungen und
-  offene Checklistenpunkte ihrer Tasks an Claude (direkt an Anthropic oder über das AI Gateway von Neon). Dort dürfen sie
-  bis zu 30 Tage aufbewahrt werden. Der Schlüssel bleibt auf dem Server.
 - Beschreibungen werden als Text gespeichert und dargestellt, nie als HTML. Formatierungen stehen als Markierungen
   im Text; der Editor speichert nur Text und diese Formate, eingefügtes HTML geht verloren. Links öffnen in einem
   neuen Tab mit `noopener`.

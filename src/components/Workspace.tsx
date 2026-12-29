@@ -23,12 +23,12 @@ import {
   type Task,
 } from "@/lib/types";
 import { checklistState, findChecklistItem } from "@/lib/checklist";
-import { outlineOf } from "@/lib/outline";
+import { claudeInputOf } from "@/lib/claudeInput";
 import { matchesWords, queryWords, searchKey, taskSearchKey } from "@/lib/search";
 import AccountDialog from "./AccountDialog";
 import BoardDialog, { type BoardValues } from "./BoardDialog";
 import BoardsView from "./BoardsView";
-import ClaudeNote from "./ClaudeNote";
+import ClaudeNote, { type NoteDraft } from "./ClaudeNote";
 import { api, clip, initials, newId, useStored } from "./client";
 import {
   columnEffect,
@@ -74,7 +74,6 @@ import SearchField, { type SearchResult } from "./SearchField";
 import SplitHandle, { SPLIT_DEFAULT, type SplitDir } from "./SplitHandle";
 import TaskDrawer, { type TaskPatchBody } from "./TaskDrawer";
 import { useAppData, type MutationResult, type ToastAction } from "./useAppData";
-import { useClaudeInput } from "./useClaudeInput";
 import { usePaneFullscreen } from "./usePaneFullscreen";
 
 // three.js nur im Browser laden – das hält das erste Bundle klein.
@@ -227,7 +226,7 @@ function deletedNodeMessage(title: string, linked: Task[], withTasks: boolean) {
 }
 
 export default function Workspace({ user, initialState }: { user: SessionUser; initialState: AppState }) {
-  const { state, mutate, refresh, saved, setLocal, toast, toasts, dismissToast } = useAppData(initialState);
+  const { state, mutate, refresh, setLocal, toast, toasts, dismissToast } = useAppData(initialState);
 
   // Ansicht und Ebenen merkt sich der Browser.
   const [storedView, setView] = useStored<View>("ib:view", '"split"');
@@ -389,7 +388,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [linkFrom, setLinkFrom] = useState<number | null>(null);
   /** Der Zettel «Claude-Input» gehört zu diesem Knoten. Zu sehen ist er, solange der Knoten gewählt ist. */
   const [noteNodeId, setNoteNodeId] = useState<number | null>(null);
-  const claude = useClaudeInput(saved);
+  /** Von Hand geänderte Texte der Zettel, je Knoten. Sie bleiben, solange die Seite offen ist. */
+  const [noteDrafts, setNoteDrafts] = useState<ReadonlyMap<number, NoteDraft | undefined>>(new Map());
   const [hoverMind, setHoverMind] = useState<MindSelection | null>(null);
   const [hoverTaskId, setHoverTaskId] = useState<number | null>(null);
   const [flashTaskIds, setFlashTaskIds] = useState<readonly number[]>([]);
@@ -443,8 +443,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     noteNodeId !== null && activeSelection?.kind === "node" && activeSelection.nodeId === noteNodeId
       ? nodeById.get(noteNodeId)
       : undefined;
-  const noteOutline = useMemo(() => (noteNode ? outlineOf(state, noteNode.id) : null), [state, noteNode]);
-  const noteText = noteNode ? claude.texts.get(noteNode.id) : undefined;
+  const noteInput = useMemo(() => (noteNode ? claudeInputOf(state, noteNode.id) : null), [state, noteNode]);
 
   const drawerTask = drawer ? taskById.get(drawer.taskId) : undefined;
   const dialogBoard = boardDialog?.boardId != null ? (boardById.get(boardDialog.boardId) ?? null) : null;
@@ -800,18 +799,13 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   // --- Claude-Input ------------------------------------------------------------------------
 
-  const toggleNote = (nodeId: number) => {
-    const outline = outlineOf(state, nodeId);
-    const open = noteNodeId !== nodeId && outline !== null;
-    setNoteNodeId(open ? nodeId : null);
-    if (open) claude.prepare(nodeId, outline.text);
-  };
+  const editNote = (nodeId: number, draft: NoteDraft | undefined) =>
+    setNoteDrafts((map) => new Map(map).set(nodeId, draft));
 
-  const renewNote = async (nodeId: number) => {
-    const before = claude.texts.get(nodeId);
-    if ((await claude.summarize(nodeId)) && before?.edited) {
-      toast("Dein geänderter Text ist ersetzt.", "info", undo(() => claude.update(nodeId, before)));
-    }
+  const resetNote = (nodeId: number) => {
+    const before = noteDrafts.get(nodeId);
+    editNote(nodeId, undefined);
+    toast("Text zurückgesetzt", "info", undo(() => editNote(nodeId, before)));
   };
 
   // --- Checkliste, Tasks und Boards ----------------------------------------------------------
@@ -1782,7 +1776,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     onConnect={() => {
                       if (selectedNode) startLinking(selectedNode.id);
                     }}
-                    onToggleNote={selectedNode && selectedNode.id > 0 && selectedSubtree?.size ? () => toggleNote(selectedNode.id) : null}
+                    onToggleNote={
+                      selectedNode && selectedNode.id > 0 && selectedSubtree?.size
+                        ? () => setNoteNodeId(noteNode ? null : selectedNode.id)
+                        : null
+                    }
                     noteOpen={noteNode !== undefined}
                     onToggleFold={() => {
                       if (selectedNode) toggleFold(selectedNode.id);
@@ -1796,13 +1794,13 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 )}
               </div>
               <div className="note-anchor" ref={noteRef}>
-                {noteNode && noteOutline && noteText && (
+                {noteNode && noteInput && (
                   <ClaudeNote
                     key={noteNode.id}
-                    value={noteText}
-                    outline={noteOutline}
-                    onEdit={(text) => claude.update(noteNode.id, { text, edited: true })}
-                    onRenew={() => void renewNote(noteNode.id)}
+                    input={noteInput}
+                    draft={noteDrafts.get(noteNode.id)}
+                    onEdit={(draft) => editNote(noteNode.id, draft)}
+                    onReset={() => resetNote(noteNode.id)}
                     onMessage={toast}
                     onClose={() => setNoteNodeId(null)}
                   />

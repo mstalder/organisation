@@ -1,16 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { Outline } from "@/lib/outline";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ClaudeInput } from "@/lib/claudeInput";
 import { CloseIcon, CopyIcon, RefreshIcon } from "./Icons";
-import type { ClaudeText } from "./useClaudeInput";
+
+/** Von Hand geänderter Text eines Zettels. */
+export interface NoteDraft {
+  text: string;
+  /** Text aus den Unterknoten, von dem die Änderung ausging. Sieht er heute anders aus, ist sie veraltet. */
+  source: string;
+}
 
 interface Props {
-  value: ClaudeText;
-  /** Stand der Unterknoten jetzt; weicht er von jenem im Text ab, ist dieser veraltet. */
-  outline: Outline;
-  onEdit(text: string): void;
-  onRenew(): void;
+  input: ClaudeInput;
+  draft: NoteDraft | undefined;
+  /** undefined: Der Text ist wieder derselbe wie aus den Unterknoten. */
+  onEdit(draft: NoteDraft | undefined): void;
+  onReset(): void;
   /** Meldung nach dem Kopieren. */
   onMessage(text: string, tone: "ok" | "error"): void;
   onClose(): void;
@@ -28,15 +34,24 @@ async function copyText(text: string, field: HTMLTextAreaElement | null) {
   }
 }
 
-/** Zettel unter einem Knoten: seine Unterknoten, von Claude zu einem kurzen Auftrag zusammengefasst. */
-export default function ClaudeNote({ value, outline, onEdit, onRenew, onMessage, onClose }: Props) {
+/** Zettel unter einem Knoten: seine Unterknoten als Auftrag für Claude, zum Anpassen und Kopieren. */
+export default function ClaudeNote({ input, draft, onEdit, onReset, onMessage, onClose }: Props) {
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const sized = useRef(false);
   const [copied, setCopied] = useState(false);
-  const { text, busy, error } = value;
-  const outdated = value.outline !== outline.text;
-  const count = outline.open || outline.done;
-  const which = outline.done === 0 ? "" : outline.open > 0 ? "offenen " : "erledigten ";
-  const lines = Math.min(14, Math.max(8, Math.ceil(count * 1.6) + 4));
+  const text = draft?.text ?? input.text;
+  const edited = draft !== undefined;
+  const which = input.done === 0 ? "" : input.open > 0 ? "offenen " : "erledigten ";
+
+  // So hoch wie der Text, mit einer Zeile Reserve. Beim Tippen bleibt die Höhe: Sonst fände der Zettel unter der Karte
+  // plötzlich keinen Platz mehr und spränge zur Seite.
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (!field || (sized.current && edited)) return;
+    sized.current = true;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + 20}px`;
+  }, [input.text, edited]);
 
   useEffect(() => {
     if (!copied) return;
@@ -45,7 +60,7 @@ export default function ClaudeNote({ value, outline, onEdit, onRenew, onMessage,
   }, [copied]);
 
   const copy = async () => {
-    const ok = await copyText(text ?? "", fieldRef.current);
+    const ok = await copyText(text, fieldRef.current);
     setCopied(ok);
     if (ok) onMessage("Kopiert. Du kannst den Text jetzt bei Claude einfügen.", "ok");
     else onMessage("Kopieren ist hier gesperrt. Der Text ist markiert: Bitte mit Cmd C oder Ctrl C kopieren.", "error");
@@ -64,51 +79,33 @@ export default function ClaudeNote({ value, outline, onEdit, onRenew, onMessage,
       <header>
         <h3>Claude-Input</h3>
         <span>
-          aus {count} {which}Unterknoten
+          aus {input.open || input.done} {which}Unterknoten
         </span>
         <button type="button" className="tb" onClick={onClose} aria-label="Claude-Input schliessen">
           <CloseIcon size={14} />
         </button>
       </header>
-      <div className="note-body" style={{ "--lines": lines } as CSSProperties}>
-        {busy ? (
-          <div className="note-wait" role="status">
-            <p>Claude fasst {count} Unterknoten zusammen …</p>
-            <i />
-            <i />
-            <i />
-            <i />
-          </div>
-        ) : text !== null ? (
-          <textarea ref={fieldRef} value={text} onChange={(e) => onEdit(e.target.value)} aria-label="Text für Claude, bearbeitbar" />
-        ) : (
-          <div className="note-error" role="alert">
-            <p>{error}</p>
-            <button type="button" className="tb" onClick={onRenew}>
-              Nochmals versuchen
-            </button>
-          </div>
-        )}
-      </div>
+      <textarea
+        ref={fieldRef}
+        value={text}
+        onChange={(e) => {
+          const next = e.target.value;
+          onEdit(next === input.text ? undefined : { text: next, source: draft?.source ?? input.text });
+        }}
+        aria-label="Text für Claude, bearbeitbar"
+      />
       <footer>
-        {!busy && text !== null && (
-          <>
-            {error && <p role="alert">{error}</p>}
-            <button
-              type="button"
-              className="tb"
-              onClick={onRenew}
-              title={outdated ? "Die Unterknoten haben sich geändert: neu zusammenfassen" : "Neu zusammenfassen"}
-            >
-              <RefreshIcon size={14} />
-              {outdated ? "Veraltet" : <span className="sr-only">Neu zusammenfassen</span>}
-            </button>
-            <button type="button" className="tb primary" onClick={copy} disabled={!text.trim()}>
-              <CopyIcon size={14} />
-              {copied ? "Kopiert" : "Kopieren"}
-            </button>
-          </>
+        {draft && draft.source !== input.text && <p>Unterknoten seither geändert</p>}
+        {edited && (
+          <button type="button" className="tb" onClick={onReset} title="Eigene Änderungen verwerfen">
+            <RefreshIcon size={14} />
+            Zurücksetzen
+          </button>
         )}
+        <button type="button" className="tb primary" onClick={copy} disabled={!text.trim()}>
+          <CopyIcon size={14} />
+          {copied ? "Kopiert" : "Kopieren"}
+        </button>
       </footer>
     </section>
   );

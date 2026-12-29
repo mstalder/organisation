@@ -10,7 +10,6 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0",
     "@vercel/functions": "^4.0.1",
     "next": "16.5.1",
     "pg": "^8.23.1",

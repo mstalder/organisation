@@ -1290,20 +1290,12 @@ html[data-resizing="column"] * {
   font-size: 13px;
   color: var(--muted);
 }
-.note-body {
-  /* --lines: erwartete Zeilen, damit der Zettel beim Laden schon so gross ist wie nachher mit Text. */
-  flex: 0 1 calc(var(--lines) * 20px + 4px);
-  display: flex;
-  flex-direction: column;
-  min-height: 60px;
-  padding: 0 10px;
-  font-size: 13px;
-  line-height: 20px;
-}
-.note-body textarea {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
+.claude-note textarea {
+  /* So hoch wie der Text (setzt ClaudeNote.tsx), höchstens 16 Zeilen; ist die Bühne niedriger, wird es kleiner. */
+  flex: 0 1 auto;
+  min-height: 64px;
+  max-height: 324px;
+  margin: 0 10px;
   padding: 2px 6px;
   border: 0;
   border-radius: 6px;
@@ -1313,46 +1305,8 @@ html[data-resizing="column"] * {
   background: transparent;
   color: var(--text);
   font: inherit;
-}
-.note-body p {
-  margin: 0 0 14px;
-}
-.note-wait,
-.note-error {
-  overflow: hidden;
-  padding: 6px;
-  color: var(--text-2);
-}
-.note-error button.tb {
-  background: #2c2c3c;
-}
-.note-wait i {
-  display: block;
-  height: 12px;
-  margin-bottom: 12px;
-  border-radius: 6px;
-  background: #2c2c3c;
-  animation: note-wait 1.2s ease-in-out infinite alternate;
-}
-.note-wait i:nth-of-type(1) {
-  width: 62%;
-}
-.note-wait i:nth-of-type(2) {
-  width: 94%;
-  animation-delay: 0.15s;
-}
-.note-wait i:nth-of-type(3) {
-  width: 88%;
-  animation-delay: 0.3s;
-}
-.note-wait i:nth-of-type(4) {
-  width: 74%;
-  animation-delay: 0.45s;
-}
-@keyframes note-wait {
-  to {
-    background: #474760;
-  }
+  font-size: 13px;
+  line-height: 20px;
 }
 .claude-note footer {
   justify-content: flex-end;
@@ -1365,13 +1319,7 @@ html[data-resizing="column"] * {
   margin: 0 0 0 6px;
   font-size: 12px;
   line-height: 1.4;
-  color: var(--danger);
-}
-@container stage (max-width: 520px) {
-  /* Schmaler Zettel: Der Text bricht häufiger um. */
-  .note-body {
-    flex-basis: calc(var(--lines) * 28px + 4px);
-  }
+  color: var(--muted);
 }
 
 /* ---------- Kanban ---------- */
