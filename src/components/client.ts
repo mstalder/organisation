@@ -114,6 +114,11 @@ export function relativeTime(iso: string | null | undefined): string {
   return date.toLocaleDateString("de-CH", { day: "numeric", month: "short", year: "numeric" });
 }
 
+/** Kürzt einen langen Titel für Leisten und Meldungen. */
+export function clip(text: string, max = 48) {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
 export function initials(name: string) {
   return name.trim().slice(0, 1).toUpperCase() || "?";
 }

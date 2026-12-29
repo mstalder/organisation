@@ -1,12 +1,17 @@
 import type { Status, Task } from "@/lib/types";
-import type { MindSelection } from "./mindmap/keys";
+import type { MindSelection, MirrorSelection } from "./mindmap/keys";
 
 // Gemeinsame Typen für Drag & Drop zwischen 3D-Mindmap und Kanban-Board.
 
 export type DropTarget =
   | { kind: "column"; status: Status; lane: number | null; index: number }
-  /** zone: Knoten als Geschwister vor bzw. nach dem Zielknoten einreihen statt darunter einhängen. */
-  | { kind: "mind"; sel: MindSelection; zone?: "before" | "after" };
+  /**
+   * Knoten oder Wurzel; auf Spiegelknoten lässt sich nichts ablegen.
+   * zone: Knoten als Geschwister vor bzw. nach dem Zielknoten einreihen statt darunter einhängen.
+   */
+  | { kind: "mind"; sel: DropSelection; zone?: "before" | "after" };
+
+export type DropSelection = Exclude<MindSelection, MirrorSelection>;
 
 export type DragState =
   | {

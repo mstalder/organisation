@@ -16,22 +16,27 @@ import {
   type AppState,
   type Board,
   type MindNode,
+  type NodeLink,
   type NodeMove,
   type SessionUser,
   type Status,
   type Task,
 } from "@/lib/types";
+import { checklistState, findChecklistItem } from "@/lib/checklist";
+import { outlineOf } from "@/lib/outline";
 import { matchesWords, queryWords, searchKey, taskSearchKey } from "@/lib/search";
 import AccountDialog from "./AccountDialog";
 import BoardDialog, { type BoardValues } from "./BoardDialog";
 import BoardsView from "./BoardsView";
-import { api, initials, newId, useStored } from "./client";
+import ClaudeNote from "./ClaudeNote";
+import { api, clip, initials, newId, useStored } from "./client";
 import {
   columnEffect,
   dragName,
   positionAt,
   sameTarget,
   type DragState,
+  type DropSelection,
   type DropTarget,
   type NodeDrag,
   type TaskDrag,
@@ -54,19 +59,22 @@ import Kanban, { sortTasks, type BoardMode } from "./Kanban";
 import MarkBar from "./MarkBar";
 import type { MindmapHandle } from "./mindmap/MindmapCanvas";
 import {
-  checklistState,
-  findChecklistItem,
+  mirrorKey,
   nodeKey,
+  originKey,
   selectionKey,
   type CardAction,
   type MindSelection,
+  type MirrorSelection,
 } from "./mindmap/keys";
 import { descendantIds, moveBeside, moveByOne, moveInto, visibleInOrder, withMoves } from "./mindmap/tree";
+import MirrorBar from "./MirrorBar";
 import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
 import SearchField, { type SearchResult } from "./SearchField";
 import SplitHandle, { SPLIT_DEFAULT, type SplitDir } from "./SplitHandle";
 import TaskDrawer, { type TaskPatchBody } from "./TaskDrawer";
-import { useAppData, type MutationResult } from "./useAppData";
+import { useAppData, type MutationResult, type ToastAction } from "./useAppData";
+import { useClaudeInput } from "./useClaudeInput";
 import { usePaneFullscreen } from "./usePaneFullscreen";
 
 // three.js nur im Browser laden – das hält das erste Bundle klein.
@@ -147,8 +155,18 @@ function remapNode(s: AppState, from: number, to: number): AppState {
         ? { ...n, id: n.id === from ? to : n.id, parentId: n.parentId === from ? to : n.parentId }
         : n,
     ),
+    links: s.links.map((l) =>
+      l.fromId === from || l.toId === from
+        ? { ...l, fromId: l.fromId === from ? to : l.fromId, toId: l.toId === from ? to : l.toId }
+        : l,
+    ),
     tasks: s.tasks.map((t) => (t.nodeId === from ? { ...t, nodeId: to } : t)),
   };
+}
+
+function remapLink(s: AppState, from: number, to: number): AppState {
+  if (!s.links.some((l) => l.id === from)) return s;
+  return { ...s, links: s.links.map((l) => (l.id === from ? { ...l, id: to } : l)) };
 }
 
 function remapBoard(s: AppState, from: number, to: number): AppState {
@@ -209,7 +227,7 @@ function deletedNodeMessage(title: string, linked: Task[], withTasks: boolean) {
 }
 
 export default function Workspace({ user, initialState }: { user: SessionUser; initialState: AppState }) {
-  const { state, mutate, refresh, setLocal, toast, toasts } = useAppData(initialState);
+  const { state, mutate, refresh, saved, setLocal, toast, toasts, dismissToast } = useAppData(initialState);
 
   // Ansicht und Ebenen merkt sich der Browser.
   const [storedView, setView] = useStored<View>("ib:view", '"split"');
@@ -249,12 +267,15 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const mindTasks = useMemo(() => state.tasks.filter((t) => visibleIds.has(t.boardId)), [state.tasks, visibleIds]);
   const nodeById = useMemo(() => new Map(state.nodes.map((n) => [n.id, n])), [state.nodes]);
   const nodeTitles = useMemo(() => new Map(state.nodes.map((n) => [n.id, n.title])), [state.nodes]);
+  const linkById = useMemo(() => new Map(state.links.map((l) => [l.id, l])), [state.links]);
   const taskById = useMemo(() => new Map(state.tasks.map((t) => [t.id, t])), [state.tasks]);
   const userNames = useMemo(() => new Map(state.users.map((u) => [u.id, u.displayName])), [state.users]);
 
   // Zugeklappte Mindmap-Knoten (pro Browser gespeichert, wie die übrigen Ansichts-Einstellungen).
   const [collapsedIds, setCollapsedIds] = useStored<number[]>("ib:collapsed", "[]");
   const collapsed = useMemo(() => new Set(collapsedIds), [collapsedIds]);
+  /** Aufgeklappte Spiegelknoten, solange die Seite offen ist. */
+  const [openMirrors, setOpenMirrors] = useState<ReadonlySet<string>>(new Set());
   /** Vorfahren eines Knotens, der nächste zuerst. */
   const ancestorsOf = (nodeId: number) => {
     const list: number[] = [];
@@ -264,6 +285,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       cur = nodeById.get(cur.parentId);
     }
     return list;
+  };
+  /** Wo ein Knoten steht: «Board › Zweig». */
+  const pathOf = (node: MindNode) => {
+    const titles = ancestorsOf(node.id).map((id) => nodeById.get(id)?.title ?? "");
+    return [...titles, boardById.get(node.boardId)?.title ?? ""].reverse().join(" › ");
   };
   /** Sichtbarer Stellvertreter: der oberste zugeklappte Vorfahre, sonst der Knoten selbst. */
   const visibleNodeId = (nodeId: number) => ancestorsOf(nodeId).findLast((id) => collapsed.has(id)) ?? nodeId;
@@ -285,14 +311,28 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   };
 
   const mindWords = useMemo(() => queryWords(mindQuery), [mindQuery]);
-  const mindIndex = useMemo(() => mindNodes.map((node) => ({ node, key: searchKey(node.title) })), [mindNodes]);
+  const mindIndex = useMemo(() => state.nodes.map((node) => ({ node, key: searchKey(node.title) })), [state.nodes]);
+  /** Knoten, die in einem sichtbaren Board als Spiegel stehen: Die Suche findet sie, auch wenn ihr Board ausgeblendet ist. */
+  const mirroredIds = useMemo(() => {
+    const ids = new Set<number>();
+    const add = (key: string, nodeId: number) => {
+      ids.add(nodeId);
+      if (!openMirrors.has(key)) return;
+      for (const n of state.nodes) if (n.parentId === nodeId) add(`${key}/${n.id}`, n.id);
+    };
+    for (const link of state.links) {
+      const from = nodeById.get(link.fromId);
+      if (from && visibleIds.has(from.boardId)) add(mirrorKey(link.id), link.toId);
+    }
+    return ids;
+  }, [state.links, state.nodes, nodeById, visibleIds, openMirrors]);
   /** Treffer der Mindmap-Suche: Titel, die mit dem ersten Wort beginnen, zuerst, dann nach Board-Reihenfolge. */
   const mindMatches = useMemo(() => {
     if (mindWords.length === 0) return null;
     const rank = new Map(boards.map((b, i) => [b.id, i]));
     const first = mindWords[0];
     return mindIndex
-      .filter((e) => matchesWords(e.key, mindWords))
+      .filter((e) => (visibleIds.has(e.node.boardId) || mirroredIds.has(e.node.id)) && matchesWords(e.key, mindWords))
       .sort(
         (a, b) =>
           Number(!a.key.startsWith(first)) - Number(!b.key.startsWith(first)) ||
@@ -300,7 +340,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           a.node.title.localeCompare(b.node.title, "de-CH"),
       )
       .map((e) => e.node);
-  }, [mindIndex, mindWords, boards]);
+  }, [mindIndex, mindWords, boards, visibleIds, mirroredIds]);
   /** Karten, die in der Mindmap hell bleiben. Liegt ein Treffer in einem zugeklappten Ast, ist es dessen sichtbarer Knoten. */
   const mindSearchKeys = useMemo(() => {
     if (!mindMatches) return null;
@@ -315,6 +355,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
         cur = nodeById.get(cur.parentId);
       }
       keys.add(nodeKey(shown));
+      keys.add(originKey(n.id));
     }
     return keys;
   }, [mindMatches, nodeById, collapsed]);
@@ -344,6 +385,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [markedIds, setMarkedIds] = useState<readonly number[]>([]);
   /** Markier-Modus: Klicken markiert auch ohne Shift (z. B. auf dem Handy). */
   const [markMode, setMarkMode] = useState(false);
+  /** Verbinden: Von diesem Knoten geht die Verbindung aus, der nächste Klick auf einen Knoten wählt das Ziel. */
+  const [linkFrom, setLinkFrom] = useState<number | null>(null);
+  /** Der Zettel «Claude-Input» gehört zu diesem Knoten. Zu sehen ist er, solange der Knoten gewählt ist. */
+  const [noteNodeId, setNoteNodeId] = useState<number | null>(null);
+  const claude = useClaudeInput(saved);
   const [hoverMind, setHoverMind] = useState<MindSelection | null>(null);
   const [hoverTaskId, setHoverTaskId] = useState<number | null>(null);
   const [flashTaskIds, setFlashTaskIds] = useState<readonly number[]>([]);
@@ -356,18 +402,23 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const mindRef = useRef<MindmapHandle | null>(null);
   const splitRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const noteRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const dragCleanup = useRef<(() => void) | null>(null);
   const idMap = useRef(new Map<number, number>());
   const tempSeq = useRef(0);
   const flashTimer = useRef<number | undefined>(undefined);
+  /** Verbindung, zu deren Spiegel zuletzt gesprungen wurde. */
+  const lastMirror = useRef<number | null>(null);
 
   const activeSelection = useMemo<MindSelection | null>(() => {
     if (!selected || !visibleIds.has(selected.boardId)) return null;
     if (selected.kind === "root") return selected;
+    if (selected.kind === "mirror" && !linkById.has(selected.linkId)) return null;
     return nodeById.has(selected.nodeId) ? selected : null;
-  }, [selected, visibleIds, nodeById]);
+  }, [selected, visibleIds, nodeById, linkById]);
+  const linkSource = linkFrom !== null ? nodeById.get(linkFrom) : undefined;
 
   /** Markierte Knoten von oben nach unten. Ausgeblendete und zugeklappte zählen nicht. */
   const marked = useMemo(() => {
@@ -384,9 +435,16 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   // Verknüpfung sichtbar machen: Karte ↔ Knoten.
   const hoverTask = hoverTaskId !== null ? taskById.get(hoverTaskId) : undefined;
   const highlightKey = hoverTask && hoverTask.nodeId !== null ? nodeKey(visibleNodeId(hoverTask.nodeId)) : null;
-  const focusNodeId =
-    hoverMind?.kind === "node" ? hoverMind.nodeId : activeSelection?.kind === "node" ? activeSelection.nodeId : null;
+  const focusCard = hoverMind && hoverMind.kind !== "root" ? hoverMind : activeSelection;
+  const focusNodeId = focusCard && focusCard.kind !== "root" ? focusCard.nodeId : null;
   const highlightTaskId = focusNodeId !== null ? (taskByNode.get(focusNodeId)?.id ?? null) : null;
+
+  const noteNode =
+    noteNodeId !== null && activeSelection?.kind === "node" && activeSelection.nodeId === noteNodeId
+      ? nodeById.get(noteNodeId)
+      : undefined;
+  const noteOutline = useMemo(() => (noteNode ? outlineOf(state, noteNode.id) : null), [state, noteNode]);
+  const noteText = noteNode ? claude.texts.get(noteNode.id) : undefined;
 
   const drawerTask = drawer ? taskById.get(drawer.taskId) : undefined;
   const dialogBoard = boardDialog?.boardId != null ? (boardById.get(boardDialog.boardId) ?? null) : null;
@@ -418,11 +476,13 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   const openToolbar = (nextMode: ToolbarMode) => setToolbar((t) => ({ mode: nextMode, key: t.key + 1 }));
 
-  /** Wählt einen Knoten bzw. eine Wurzel (null: nichts) und beendet das Markieren. */
+  /** Wählt eine Karte (null: nichts), beendet Markieren und Verbinden und schliesst den Zettel. */
   const select = (sel: MindSelection | null) => {
     setSelected(sel);
     setMarkedIds((ids) => (ids.length > 0 ? [] : ids));
     setMarkMode(false);
+    setLinkFrom(null);
+    setNoteNodeId(null);
   };
 
   const setDrag = (next: DragState | null) => {
@@ -461,10 +521,20 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const adoptNode = useStableCallback((from: number, to: number) => {
     setLocal((s) => remapNode(s, from, to));
     if (collapsedIds.includes(from)) setCollapsedIds(collapsedIds.map((id) => (id === from ? to : id)));
-    setSelected((sel) => (sel?.kind === "node" && sel.nodeId === from ? { ...sel, nodeId: to } : sel));
+    setSelected((sel) => (sel && sel.kind !== "root" && sel.nodeId === from ? { ...sel, nodeId: to } : sel));
     setMarkedIds((ids) => remapIds(ids, from, to));
+    setLinkFrom((id) => (id === from ? to : id));
     const d = dragRef.current;
     if (d?.kind === "node" && d.nodeIds.includes(from)) setDrag({ ...d, nodeIds: remapIds(d.nodeIds, from, to) });
+  });
+
+  const adoptLink = useStableCallback((from: number, to: number) => {
+    const temp = mirrorKey(from);
+    const realKey = (key: string) =>
+      key === temp || key.startsWith(`${temp}/`) ? mirrorKey(to) + key.slice(temp.length) : key;
+    setLocal((s) => remapLink(s, from, to));
+    setOpenMirrors((keys) => new Set([...keys].map(realKey)));
+    setSelected((sel) => (sel?.kind === "mirror" && sel.linkId === from ? { ...sel, linkId: to, key: realKey(sel.key) } : sel));
   });
 
   const adoptBoard = useStableCallback((from: number, to: number) => {
@@ -552,10 +622,23 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       storeCollapsed(collapsedIds.filter((id) => id !== nodeId));
       return;
     }
-    if (!state.nodes.some((n) => n.parentId === nodeId)) return;
+    if (!state.nodes.some((n) => n.parentId === nodeId) && !state.links.some((l) => l.fromId === nodeId)) return;
     storeCollapsed([...collapsedIds, nodeId]);
     // Eine Auswahl im zugeklappten Ast geht auf den zugeklappten Knoten über.
-    setSelected((sel) => (sel?.kind === "node" && ancestorsOf(sel.nodeId).includes(nodeId) ? { ...sel, nodeId } : sel));
+    setSelected((sel) => {
+      if (!sel || sel.kind === "root") return sel;
+      const from = sel.kind === "mirror" ? linkById.get(sel.linkId)?.fromId : nodeById.get(sel.nodeId)?.parentId;
+      const hides = from != null && (from === nodeId || ancestorsOf(from).includes(nodeId));
+      return hides ? { kind: "node", nodeId, boardId: sel.boardId } : sel;
+    });
+  };
+
+  /** Zeigt unter einem Spiegel auch die Unterknoten des Originals oder blendet sie wieder aus. */
+  const toggleMirror = (sel: MirrorSelection) => {
+    const next = new Set(openMirrors);
+    if (!next.delete(sel.key)) next.add(sel.key);
+    else setSelected((cur) => (cur?.kind === "mirror" && cur.key.startsWith(`${sel.key}/`) ? sel : cur));
+    setOpenMirrors(next);
   };
 
   /** Knoten anlegen; optional gleich einen Task damit verknüpfen. */
@@ -629,7 +712,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const title = nodeById.get(id)?.title ?? "";
     const subtree = descendantIds(state.nodes, id).add(id);
     const linked = state.tasks.filter((t) => t.nodeId !== null && subtree.has(t.nodeId));
-    setSelected(null);
+    select(null);
     if (withTasks) {
       const ids = new Set(linked.map((t) => t.id));
       setDrawer((d) => (d && ids.has(d.taskId) ? null : d));
@@ -641,6 +724,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
         return {
           ...s,
           nodes: s.nodes.filter((n) => !gone.has(n.id)),
+          links: s.links.filter((l) => !gone.has(l.fromId) && !gone.has(l.toId)),
           tasks: withTasks
             ? s.tasks.filter((t) => !linkedToGone(t))
             : s.tasks.map((t) => (linkedToGone(t) ? { ...t, nodeId: null } : t)),
@@ -650,6 +734,87 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     );
     toast(deletedNodeMessage(title, linked, withTasks));
   };
+
+  // --- Verbindungen ------------------------------------------------------------------------
+
+  const addLink = (fromId: number, toId: number) => {
+    const temp = nextTempId();
+    void mutate<NodeLink>(
+      (s) => ({ ...s, links: [...s.links, { id: temp, fromId: real(fromId), toId: real(toId) }] }),
+      async () => {
+        const res = await api<MutationResult<NodeLink>>("POST", "/api/links", { fromId: real(fromId), toId: real(toId) });
+        if (res.item) idMap.current.set(temp, res.item.id);
+        return res;
+      },
+    ).then((item) => {
+      if (item) adoptLink(temp, item.id);
+    });
+    return temp;
+  };
+
+  const removeLink = (id: number) => {
+    void mutate(
+      (s) => ({ ...s, links: s.links.filter((l) => l.id !== id && l.id !== real(id)) }),
+      () => api<MutationResult<never>>("DELETE", `/api/links/${real(id)}`),
+    );
+  };
+
+  const undo = (run: () => void): ToastAction => ({
+    label: "Rückgängig",
+    run: () => {
+      run();
+      toast("Rückgängig gemacht");
+    },
+  });
+
+  /** «Verbinden» in der Knotenleiste: Der nächste Klick auf einen Knoten wählt das Ziel. */
+  const startLinking = (nodeId: number) => {
+    setLinkFrom(nodeId);
+    setNoteNodeId(null);
+    openToolbar("menu");
+  };
+
+  /** Ziel gewählt: Es steht jetzt als Spiegel unter dem Knoten, von dem die Verbindung ausgeht. */
+  const connect = (from: MindNode, toId: number) => {
+    setLinkFrom(null);
+    const ends = [from.id, toId];
+    if (state.links.some((l) => ends.includes(l.fromId) && ends.includes(l.toId))) {
+      toast("Diese zwei Knoten sind schon verbunden.");
+      return;
+    }
+    expandTo(from.id, true);
+    const id = addLink(from.id, toId);
+    const target = nodeById.get(toId)?.title ?? "";
+    toast(`Verbunden: ${clip(from.title)} → ${clip(target)}`, "ok", undo(() => removeLink(id)));
+  };
+
+  const unlink = (linkId: number) => {
+    const link = linkById.get(linkId);
+    const from = link && nodeById.get(link.fromId);
+    if (!from) return;
+    removeLink(linkId);
+    select({ kind: "node", nodeId: from.id, boardId: from.boardId });
+    openToolbar("menu");
+    toast("Verbindung gelöst", "info", undo(() => addLink(link.fromId, link.toId)));
+  };
+
+  // --- Claude-Input ------------------------------------------------------------------------
+
+  const toggleNote = (nodeId: number) => {
+    const outline = outlineOf(state, nodeId);
+    const open = noteNodeId !== nodeId && outline !== null;
+    setNoteNodeId(open ? nodeId : null);
+    if (open) claude.prepare(nodeId, outline.text);
+  };
+
+  const renewNote = async (nodeId: number) => {
+    const before = claude.texts.get(nodeId);
+    if ((await claude.summarize(nodeId)) && before?.edited) {
+      toast("Dein geänderter Text ist ersetzt.", "info", undo(() => claude.update(nodeId, before)));
+    }
+  };
+
+  // --- Checkliste, Tasks und Boards ----------------------------------------------------------
 
   /** Task des nächsten darüberliegenden Knotens mit Task – wie beim Checklisten-Zeichen der Mindmap. */
   const parentTaskOf = (node: MindNode): Task | null => {
@@ -731,12 +896,16 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const title = boardById.get(boardId)?.title;
     setBoardDialog(null);
     void mutate(
-      (s) => ({
-        ...s,
-        boards: s.boards.filter((b) => b.id !== boardId),
-        nodes: s.nodes.filter((n) => n.boardId !== boardId),
-        tasks: s.tasks.filter((t) => t.boardId !== boardId),
-      }),
+      (s) => {
+        const gone = new Set(s.nodes.filter((n) => n.boardId === boardId).map((n) => n.id));
+        return {
+          ...s,
+          boards: s.boards.filter((b) => b.id !== boardId),
+          nodes: s.nodes.filter((n) => !gone.has(n.id)),
+          links: s.links.filter((l) => !gone.has(l.fromId) && !gone.has(l.toId)),
+          tasks: s.tasks.filter((t) => t.boardId !== boardId),
+        };
+      },
       () => api<MutationResult<never>>("DELETE", `/api/boards/${real(boardId)}`),
     );
     toast(`Board «${title ?? ""}» gelöscht`);
@@ -754,13 +923,28 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     expandTo(nodeId);
     reveal(node.boardId, "mindmap");
     full.switchTo("mindmap");
-    // Beim Markieren nur hinspringen: So lassen sich auch gesuchte Knoten dazunehmen.
-    if (!marking) {
-      setSelected({ kind: "node", nodeId, boardId: node.boardId });
+    // Beim Markieren und Verbinden nur hinspringen: So lassen sich auch gesuchte Knoten dazunehmen bzw. als Ziel wählen.
+    if (!marking && !linkSource) {
+      select({ kind: "node", nodeId, boardId: node.boardId });
       openToolbar("menu");
     }
     window.setTimeout(() => mindRef.current?.focusNode(nodeId), 90);
   });
+
+  /** Kette auf einer Karte: der Reihe nach zu den Spiegeln des Knotens. */
+  const showNextMirror = (nodeId: number) => {
+    const links = state.links.filter((l) => l.toId === nodeId);
+    const index = (links.findIndex((l) => l.id === lastMirror.current) + 1) % links.length;
+    const link = links[index];
+    const from = link && nodeById.get(link.fromId);
+    if (!from) return;
+    lastMirror.current = link.id;
+    expandTo(from.id, true);
+    reveal(from.boardId, "mindmap");
+    select({ kind: "mirror", key: mirrorKey(link.id), linkId: link.id, nodeId, boardId: from.boardId });
+    window.setTimeout(() => mindRef.current?.focusMirror(link.id), 90);
+    if (links.length > 1) toast(`Spiegel ${index + 1} von ${links.length}`);
+  };
 
   const showTask = useStableCallback((taskId: number) => {
     const task = taskById.get(taskId);
@@ -815,7 +999,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   // --- Drag & Drop zwischen Mindmap und Board -------------------------------------------
 
   /** Neue Stellen der gezogenen Knoten, wenn man sie hier ablegt (leer: geht nicht oder ändert nichts). */
-  const movesFor = (d: NodeDrag, sel: MindSelection, zone?: "before" | "after"): NodeMove[] => {
+  const movesFor = (d: NodeDrag, sel: DropSelection, zone?: "before" | "after"): NodeMove[] => {
     // Knoten lassen sich nur innerhalb ihres Boards verschieben.
     if (sel.boardId !== d.boardId) return [];
     if (sel.kind === "root") return moveInto(state.nodes, d.nodeIds, null);
@@ -827,7 +1011,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (!el) return null;
     if (el.closest("[data-stage]")) {
       const hit = mindRef.current?.pickAt(x, y) ?? null;
-      if (!hit) return null;
+      if (!hit || hit.sel.kind === "mirror") return null;
       const { sel, fy } = hit;
       if (d.kind === "task") {
         const linkedTo = taskById.get(d.taskId)?.nodeId;
@@ -1079,11 +1263,21 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   const onMindSelect = useStableCallback((sel: MindSelection | null) => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (linkSource) {
+      // Ein Klick auf die freie Fläche bricht das Verbinden ab, der Knoten bleibt gewählt.
+      if (sel?.kind === "node") connect(linkSource, sel.nodeId);
+      else setLinkFrom(null);
+      return;
+    }
     select(sel);
     openToolbar("menu");
   });
 
   const onMindDoubleClick = useStableCallback((sel: MindSelection) => {
+    if (sel.kind === "mirror") {
+      showNode(sel.nodeId);
+      return;
+    }
     select(sel);
     openToolbar(sel.kind === "root" ? "add" : "rename");
   });
@@ -1116,28 +1310,34 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     setMarkMode(true);
     setMarkedIds(stepIds);
     setSelected(null);
+    setLinkFrom(null);
   };
 
   // Zeichen auf einer Karte: «+» öffnet das Feld für einen Unterknoten, das Kästchen trägt den
-  // Knoten in die Checkliste des übergeordneten Tasks ein.
+  // Knoten in die Checkliste des übergeordneten Tasks ein, die Kette springt zu seinen Spiegeln.
   const onMindCardAction = useStableCallback((sel: MindSelection, action: CardAction) => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    if (action === "add") {
+    if (sel.kind === "mirror") {
+      if (action === "fold") toggleMirror(sel);
+      else showNode(sel.nodeId);
+    } else if (action === "add") {
       select(sel);
       openToolbar("add");
-    } else if (sel.kind === "node" && action === "fold") {
-      toggleFold(sel.nodeId);
     } else if (sel.kind === "node") {
-      addToParentChecklist(sel.nodeId);
+      if (action === "fold") toggleFold(sel.nodeId);
+      else if (action === "mirrors") showNextMirror(sel.nodeId);
+      else addToParentChecklist(sel.nodeId);
     }
   });
 
   /**
-   * Neuer Knoten («+» oder Taste N): unter dem gewählten Knoten bzw. der gewählten Wurzel.
-   * Ohne Auswahl direkt am Board der markierten Knoten bzw. unter dem Mauszeiger, sonst am ersten sichtbaren Board.
+   * Neuer Knoten («+» oder Taste N): unter dem gewählten Knoten bzw. der gewählten Wurzel, bei einem Spiegel unter dem
+   * Original. Ohne Auswahl direkt am Board der markierten Knoten bzw. unter dem Mauszeiger, sonst am ersten sichtbaren Board.
    */
   const startNewNode = useStableCallback(() => {
+    setLinkFrom(null);
     if (activeSelection) {
+      if (activeSelection.kind === "mirror") showNode(activeSelection.nodeId);
       openToolbar("add");
       return;
     }
@@ -1149,7 +1349,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   });
 
   // Tastatur: N neuer Knoten, Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl bzw. Markierung aufheben,
-  // Alt+↑/↓ unter den Geschwistern verschieben (auch mehrere markierte Knoten).
+  // Alt+↑/↓ unter den Geschwistern verschieben (auch mehrere markierte Knoten). Bei einem Spiegel springt Enter zum
+  // Original und Entf löst die Verbindung.
   // (Cmd+T geht nicht: Den Shortcut behält der Browser für neue Tabs, die Seite bekommt ihn nie zu sehen.)
   const onKeyDown = useStableCallback((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey) return;
@@ -1170,8 +1371,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       return;
     }
     if (drawer || boardDialog || accountOpen) return;
-    // Esc schliesst das Vollbild (in der Mindmap erst, wenn kein Knoten mehr gewählt oder markiert ist).
-    if (e.key === "Escape" && full.pane && !(full.pane === "mindmap" && (activeSelection || marking))) {
+    // Esc schliesst das Vollbild (in der Mindmap erst, wenn kein Knoten mehr gewählt, markiert oder zu verbinden ist).
+    if (e.key === "Escape" && full.pane && !(full.pane === "mindmap" && (activeSelection || marking || linkSource))) {
       e.preventDefault();
       full.exit();
       return;
@@ -1185,13 +1386,24 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       return;
     }
     if (e.key === "Escape") {
-      select(null);
+      // Eins nach dem anderen: Verbinden abbrechen, Zettel schliessen, Auswahl aufheben.
+      if (linkSource) setLinkFrom(null);
+      else if (noteNode) setNoteNodeId(null);
+      else select(null);
       return;
     }
-    if (!activeSelection || target?.closest("button, a[href]")) return;
+    if (!activeSelection || linkSource || target?.closest("button, a[href]")) return;
     if (e.key === "Tab" && !e.shiftKey) {
       e.preventDefault();
-      openToolbar("add");
+      startNewNode();
+    } else if (activeSelection.kind === "mirror") {
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        showNode(activeSelection.nodeId);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && activeSelection.key === mirrorKey(activeSelection.linkId)) {
+        e.preventDefault();
+        unlink(activeSelection.linkId);
+      }
     } else if (activeSelection.kind === "node") {
       if (e.key === "Enter" || e.key === "F2") {
         e.preventDefault();
@@ -1247,13 +1459,18 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
           .filter((t) => t.nodeId !== null && (t.nodeId === selectedNode.id || selectedSubtree.has(t.nodeId)))
           .map((t) => t.title)
       : [];
+  /** Spiegel unter dem gewählten Knoten: Auch sie blendet Zuklappen aus. */
+  const selectedMirrorCount = selectedNode
+    ? state.links.filter((l) => l.fromId === selectedNode.id || selectedSubtree?.has(l.fromId)).length
+    : 0;
+  const mirroredNode = activeSelection?.kind === "mirror" ? nodeById.get(activeSelection.nodeId) : undefined;
   const selectedParentTask = selectedNode ? parentTaskOf(selectedNode) : null;
   const selectedChecklist =
     selectedNode && selectedParentTask
       ? { taskTitle: selectedParentTask.title, state: checklistState(selectedParentTask, selectedNode.title) }
       : null;
   const addNodeTitle = selectedBoard
-    ? `Neuer Knoten unter «${selectedNode?.title ?? selectedBoard.title}» (N)`
+    ? `Neuer Knoten unter «${(selectedNode ?? mirroredNode ?? selectedBoard).title}» (N)`
     : "Neuer Knoten (N)";
 
   const n = visibleBoards.length;
@@ -1272,11 +1489,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const boardTaskCount = mindTasks.length;
 
   const mindResults: SearchResult[] | undefined = mindMatches?.slice(0, MAX_RESULTS).map((n) => {
-    const board = boardById.get(n.boardId);
-    const path = ancestorsOf(n.id)
-      .reverse()
-      .map((id) => nodeById.get(id)?.title ?? "");
-    return { key: String(n.id), title: n.title, detail: [board?.title ?? "", ...path].join(" › "), color: board?.color };
+    return { key: String(n.id), title: n.title, detail: pathOf(n), color: boardById.get(n.boardId)?.color };
   });
   const mindSummary = mindMatches ? (mindMatches.length === 0 ? "Keine Treffer" : plural(mindMatches.length, "Treffer", "Treffer")) : null;
   const taskHits = shownTaskIds ? mindTasks.filter((t) => shownTaskIds.has(t.id)).length : 0;
@@ -1499,15 +1712,19 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
             <div className="stage" data-stage="">
               <MindmapCanvas
                 boards={visibleBoards}
-                nodes={mindNodes}
+                nodes={state.nodes}
+                links={state.links}
                 tasks={mindTasks}
                 collapsed={collapsed}
+                openMirrors={openMirrors}
                 highlightKey={highlightKey}
                 selectedKey={selectionKey(activeSelection)}
                 markedKeys={markedKeys}
                 markMode={markMode}
+                linkFrom={linkFrom}
                 searchKeys={mindSearchKeys}
                 overlayRef={overlayRef}
+                noteRef={noteRef}
                 onReady={onMindReady}
                 onHover={onMindHover}
                 onSelect={onMindSelect}
@@ -1521,13 +1738,27 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 onDragCancel={dragCancel}
               />
               <div className="node-toolbar" ref={overlayRef}>
-                {activeSelection && selectedBoard && (
+                {activeSelection?.kind === "mirror" && mirroredNode && (
+                  <MirrorBar
+                    title={mirroredNode.title}
+                    path={pathOf(mirroredNode)}
+                    open={state.nodes.some((n) => n.parentId === mirroredNode.id) ? openMirrors.has(activeSelection.key) : null}
+                    onShowOriginal={() => showNode(mirroredNode.id)}
+                    onToggle={() => toggleMirror(activeSelection)}
+                    onUnlink={
+                      activeSelection.key === mirrorKey(activeSelection.linkId) ? () => unlink(activeSelection.linkId) : null
+                    }
+                    onClose={() => select(null)}
+                  />
+                )}
+                {activeSelection && activeSelection.kind !== "mirror" && selectedBoard && !linkSource && (
                   <NodeToolbar
                     key={`${selectionKey(activeSelection)}:${toolbar.key}`}
-                    kind={activeSelection.kind === "root" ? "root" : "node"}
+                    kind={activeSelection.kind}
                     title={selectedNode?.title ?? selectedBoard.title}
                     hasTask={Boolean(selectedTask)}
                     descendants={selectedSubtree?.size ?? 0}
+                    cardsBelow={(selectedSubtree?.size ?? 0) + selectedMirrorCount}
                     folded={selectedNode ? collapsed.has(selectedNode.id) : false}
                     linkedTasks={selectedLinkedTitles}
                     checklist={selectedChecklist}
@@ -1548,6 +1779,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     onAddToChecklist={() => {
                       if (selectedNode) addToParentChecklist(selectedNode.id);
                     }}
+                    onConnect={() => {
+                      if (selectedNode) startLinking(selectedNode.id);
+                    }}
+                    onToggleNote={selectedNode && selectedNode.id > 0 && selectedSubtree?.size ? () => toggleNote(selectedNode.id) : null}
+                    noteOpen={noteNode !== undefined}
                     onToggleFold={() => {
                       if (selectedNode) toggleFold(selectedNode.id);
                     }}
@@ -1555,10 +1791,31 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     canMoveDown={canStep(1)}
                     onMove={step}
                     onEditBoard={() => setBoardDialog({ boardId: selectedBoard.id })}
-                    onClose={() => setSelected(null)}
+                    onClose={() => select(null)}
                   />
                 )}
               </div>
+              <div className="note-anchor" ref={noteRef}>
+                {noteNode && noteOutline && noteText && (
+                  <ClaudeNote
+                    key={noteNode.id}
+                    value={noteText}
+                    outline={noteOutline}
+                    onEdit={(text) => claude.update(noteNode.id, { text, edited: true })}
+                    onRenew={() => void renewNote(noteNode.id)}
+                    onMessage={toast}
+                    onClose={() => setNoteNodeId(null)}
+                  />
+                )}
+              </div>
+              {linkSource && (
+                <div className="link-hint" role="status">
+                  <span>Ziel für «{clip(linkSource.title)}» wählen</span>
+                  <button type="button" className="tb" onClick={() => setLinkFrom(null)}>
+                    Abbrechen
+                  </button>
+                </div>
+              )}
               {visibleBoards.length > 0 && (
                 <button type="button" className="stage-add" onClick={startNewNode} title={addNodeTitle} aria-label={addNodeTitle}>
                   <PlusIcon size={20} />
@@ -1720,7 +1977,18 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.tone}`}>
-            {t.text}
+            <span>{t.text}</span>
+            {t.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  dismissToast(t.id);
+                  t.action?.run();
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

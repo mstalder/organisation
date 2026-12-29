@@ -56,6 +56,16 @@ export interface NodeMove {
   position: number;
 }
 
+/**
+ * Verbindung zweier Knoten: Unter `fromId` steht `toId` als Spiegelknoten. Die beiden dürfen zu verschiedenen Boards
+ * gehören. Jedes Paar gibt es höchstens einmal, egal in welcher Richtung.
+ */
+export interface NodeLink {
+  id: number;
+  fromId: number;
+  toId: number;
+}
+
 export interface ChecklistItem {
   id: string;
   text: string;
@@ -88,6 +98,7 @@ export interface UserRef {
 export interface AppState {
   boards: Board[];
   nodes: MindNode[];
+  links: NodeLink[];
   tasks: Task[];
   users: UserRef[];
 }

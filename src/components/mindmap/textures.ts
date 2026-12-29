@@ -13,9 +13,25 @@ export interface TexRef {
 
 const MAX_TEXTURE = 4096;
 
+/** Symbole im 24er-Raster wie in Icons.tsx. */
+const CHAIN_ICON = "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7";
+const JUMP_ICON = "M7.5 16.5L17 7M9 7h8v8";
+
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
+}
+
+/** Zeichnet ein Symbol mit (x, y) als Mitte in der Strichfarbe von ctx. */
+function drawIcon(ctx: CanvasRenderingContext2D, path: string, x: number, y: number, size: number) {
+  ctx.save();
+  ctx.translate(x - size / 2, y - size / 2);
+  ctx.scale(size / 24, size / 24);
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.stroke(new Path2D(path));
+  ctx.restore();
 }
 
 function hexToRgba(hex: string, alpha: number) {
@@ -26,6 +42,9 @@ function hexToRgba(hex: string, alpha: number) {
 export function cornerRadius(kind: NodeKind) {
   return kind === "root" ? 12 : 9;
 }
+
+/** Auf Spiegeln steht vor dem Titel die Kette. */
+const MIRROR_TEXT_X = 30;
 
 export class TextureFactory {
   private cache = new Map<string, THREE.CanvasTexture>();
@@ -54,6 +73,7 @@ export class TextureFactory {
   }
 
   preferredWidth = (n: LayoutNode) => {
+    if (n.kind === "mirror") return this.measure(n.title, 500, 12) + 42 + actionsWidth(n);
     const actions = actionsWidth(n) + 6;
     if (n.kind === "branch") return this.measure(n.title, 600, 13) + 26 + (n.task ? 14 : 0) + actions;
     if (n.kind === "leaf") {
@@ -68,13 +88,16 @@ export class TextureFactory {
 
   /** Schrift des Kartentitels je Kartenart. */
   private titleFont(kind: NodeKind): [weight: number, size: number] {
-    return kind === "root" ? [700, 13] : kind === "branch" ? [600, 13] : [600, 12];
+    if (kind === "root") return [700, 13];
+    if (kind === "mirror") return [500, 12];
+    return kind === "branch" ? [600, 13] : [600, 12];
   }
 
   /** Platz für den Titel bei der Kartenbreite n.w – dieselben Masse wie beim Zeichnen in drawCard. */
   private titleWidth(n: LayoutNode) {
     if (n.kind === "root") return n.w - 16;
     const actionsLeft = n.w - actionsWidth(n);
+    if (n.kind === "mirror") return actionsLeft - 6 - MIRROR_TEXT_X;
     if (n.kind === "branch") return actionsLeft - 6 - (n.task ? 14 : 0) - 10;
     return actionsLeft - 6 - (n.task ? this.pillWidth(n.task) + 6 : 0) - 10;
   }
@@ -188,7 +211,7 @@ export class TextureFactory {
   card(n: LayoutNode, board: Board, hot: CardAction | null = null): TexRef {
     const status = n.task?.status ?? "-";
     const fold = n.childCount === 0 ? "-" : n.folded ? `f${n.hiddenCount}` : "o";
-    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.check ?? "-"}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
+    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.check ?? "-"}|${n.mirrorCount}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
     return this.acquire(key, () => this.drawCard(n, board, hot));
   }
 
@@ -208,6 +231,29 @@ export class TextureFactory {
       const lh = lineHeight(n.kind);
       const start = h / 2 - ((lines.length - 1) * lh) / 2;
       lines.forEach((line, i) => ctx.fillText(line, w / 2, start + i * lh + 0.5));
+      return canvas;
+    }
+
+    // Spiegel: dunkler und gestrichelt, damit er nicht mit dem Original verwechselt wird.
+    if (n.kind === "mirror") {
+      roundRect(ctx, 1, 1, w - 2, h - 2, 9);
+      ctx.fillStyle = "#15151D";
+      ctx.fill();
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = "#5F5F78";
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#A1A1B5";
+      drawIcon(ctx, CHAIN_ICON, 17, h / 2, 12);
+      ctx.fillStyle = "#B9B9C9";
+      ctx.font = this.font(...this.titleFont(n.kind));
+      ctx.textAlign = "left";
+      const lines = this.titleLines(n);
+      const lh = lineHeight(n.kind);
+      const start = h / 2 - ((lines.length - 1) * lh) / 2;
+      lines.forEach((line, i) => ctx.fillText(line, MIRROR_TEXT_X, start + i * lh + 0.5));
+      this.drawActions(ctx, n, hot);
       return canvas;
     }
 
@@ -282,7 +328,7 @@ export class TextureFactory {
     return canvas;
   }
 
-  /** Checklisten-Zeichen, «+» (Unterknoten) und Zu-/Aufklappen als runde Knöpfe rechts auf der Karte. */
+  /** Kette, Checklisten-Zeichen, «+» (Unterknoten) und Zu-/Aufklappen rechts auf der Karte, auf Spiegeln «↗» zum Original. */
   private drawActions(ctx: CanvasRenderingContext2D, n: LayoutNode, hot: CardAction | null) {
     const r = ACTION_SIZE / 2;
     for (const spot of cardActions(n)) {
@@ -290,12 +336,32 @@ export class TextureFactory {
       const cy = spot.y + r;
       const isHot = spot.action === hot;
 
-      // Zugeklappt: violette Pille mit der Zahl der verborgenen Knoten.
+      // Kette mit der Anzahl Spiegel bzw. Pfeil zum Original: ohne Fläche, solange die Maus nicht darüber ist.
+      if (spot.action === "mirrors" || spot.action === "origin") {
+        if (isHot) {
+          roundRect(ctx, spot.x, spot.y, spot.w, ACTION_SIZE, r);
+          ctx.fillStyle = "#7C3AED";
+          ctx.fill();
+        }
+        ctx.strokeStyle = ctx.fillStyle = isHot ? "#FFFFFF" : "#A1A1B5";
+        if (spot.action === "origin") {
+          drawIcon(ctx, JUMP_ICON, cx, cy, 12);
+          continue;
+        }
+        drawIcon(ctx, CHAIN_ICON, spot.x + 11, cy, 12);
+        ctx.font = this.font(700, 11);
+        ctx.textAlign = "left";
+        ctx.fillText(String(n.mirrorCount), spot.x + 20, cy + 0.5);
+        continue;
+      }
+
+      // Zugeklappt: violette Pille mit der Zahl der verborgenen Knoten, auf Spiegeln grau.
       if (spot.action === "fold" && n.folded) {
+        const quiet = n.kind === "mirror" && !isHot;
         roundRect(ctx, spot.x, spot.y, spot.w, ACTION_SIZE, r);
-        ctx.fillStyle = isHot ? "#8B5CF6" : "#7C3AED";
+        ctx.fillStyle = quiet ? "#272735" : isHot ? "#8B5CF6" : "#7C3AED";
         ctx.fill();
-        ctx.fillStyle = "#FFFFFF";
+        ctx.fillStyle = quiet ? "#B9B9C9" : "#FFFFFF";
         ctx.font = this.font(700, 11);
         ctx.textAlign = "center";
         ctx.fillText(String(n.hiddenCount), cx, cy + 0.5);
@@ -447,6 +513,19 @@ export class TextureFactory {
       ctx.lineWidth = 2;
       ctx.strokeStyle = border;
       roundRect(ctx, pad + 1, pad + 1, w - 2, h - 2, Math.max(1, radius - 1));
+      ctx.stroke();
+      return canvas;
+    });
+  }
+
+  /** Feiner Rahmen mit etwas Abstand zur Karte: So gehören ein Original und seine Spiegel sichtbar zusammen. */
+  ring(w: number, h: number, radius: number): TexRef {
+    return this.acquire(`ring|${w}x${h}|${radius}`, () => {
+      const pad = TextureFactory.GLOW_PAD;
+      const [canvas, ctx] = this.canvas(w + pad * 2, h + pad * 2, 2);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#ECECF1";
+      roundRect(ctx, pad - 5, pad - 5, w + 10, h + 10, radius + 4);
       ctx.stroke();
       return canvas;
     });

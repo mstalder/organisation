@@ -109,6 +109,21 @@ INSERT INTO board_members (board_id, user_id)
   ON CONFLICT DO NOTHING;
 `;
 
+// Verbindungen zwischen zwei Knoten, auch über Boards hinweg: Unter from_id erscheint to_id als Spiegelknoten.
+// Jedes Paar gibt es nur einmal, egal in welcher Richtung.
+const SCHEMA_V6 = `
+CREATE TABLE IF NOT EXISTS node_links (
+  id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  from_id integer NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  to_id integer NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (from_id <> to_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS node_links_pair_idx ON node_links (least(from_id, to_id), greatest(from_id, to_id));
+CREATE INDEX IF NOT EXISTS node_links_from_idx ON node_links (from_id);
+CREATE INDEX IF NOT EXISTS node_links_to_idx ON node_links (to_id);
+`;
+
 // Start-Logins. Gespeichert werden nur scrypt-Hashes, keine Klartext-Passwörter.
 // Nach dem ersten Login das Passwort unter "Konto" ändern.
 const SEED_USERS = [
@@ -306,6 +321,7 @@ const MIGRATIONS: Migration[] = [
   { version: 3, name: "login-history", up: async (client) => void (await client.query(SCHEMA_V3)) },
   { version: 4, name: "task-assignee", up: async (client) => void (await client.query(SCHEMA_V4)) },
   { version: 5, name: "board-members", up: async (client) => void (await client.query(SCHEMA_V5)) },
+  { version: 6, name: "node-links", up: async (client) => void (await client.query(SCHEMA_V6)) },
 ];
 
 const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));

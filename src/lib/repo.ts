@@ -7,6 +7,7 @@ import {
   type Board,
   type ChecklistItem,
   type MindNode,
+  type NodeLink,
   type NodeMove,
   type Role,
   type Status,
@@ -24,6 +25,8 @@ const BOARD_JSON = `json_build_object(
 
 const NODE_JSON = `json_build_object(
   'id', n.id, 'boardId', n.board_id, 'parentId', n.parent_id, 'title', n.title, 'position', n.position)`;
+
+const LINK_JSON = `json_build_object('id', l.id, 'fromId', l.from_id, 'toId', l.to_id)`;
 
 const TASK_JSON = `json_build_object(
   'id', t.id, 'boardId', t.board_id, 'nodeId', t.node_id, 'title', t.title, 'description', t.description,
@@ -44,13 +47,19 @@ function visible(board: string, admin: string, user: string) {
   return `(${admin} OR EXISTS (SELECT 1 FROM board_members bm WHERE bm.board_id = ${board} AND bm.user_id = ${user}))`;
 }
 
-/** Alles, was der Betrachter sehen darf: seine Boards samt Knoten und Tasks, dazu die Benutzerliste. */
+/**
+ * Alles, was der Betrachter sehen darf: seine Boards samt Knoten und Tasks, dazu die Benutzerliste. Verbindungen nur,
+ * wenn er beide Knoten sieht.
+ */
 export async function loadState(viewer: Viewer): Promise<AppState> {
   const vis = (board: string) => visible(board, "$1::boolean", "$2::int");
   const { rows } = await query<{ state: AppState }>(
     `SELECT json_build_object(
       'boards', coalesce((SELECT json_agg(${BOARD_JSON} ORDER BY b.position, b.id) FROM boards b WHERE ${vis("b.id")}), '[]'::json),
       'nodes', coalesce((SELECT json_agg(${NODE_JSON} ORDER BY n.position, n.id) FROM nodes n WHERE ${vis("n.board_id")}), '[]'::json),
+      'links', coalesce((SELECT json_agg(${LINK_JSON} ORDER BY l.id)
+                           FROM node_links l JOIN nodes f ON f.id = l.from_id JOIN nodes t ON t.id = l.to_id
+                          WHERE ${vis("f.board_id")} AND ${vis("t.board_id")}), '[]'::json),
       'tasks', coalesce((SELECT json_agg(${TASK_JSON} ORDER BY t.position, t.id)
                            FROM tasks t LEFT JOIN users u ON u.id = t.updated_by WHERE ${vis("t.board_id")}), '[]'::json),
       'users', coalesce((SELECT json_agg(${USER_REF_JSON} ORDER BY lower(r.display_name), r.id) FROM users r), '[]'::json)
@@ -313,6 +322,47 @@ export async function deleteNode(id: number, deleteTasks = false): Promise<void>
     if (!res.rows[0]) throw new HttpError(404, "Knoten nicht gefunden");
     await client.query("UPDATE boards SET updated_at = now() WHERE id = $1", [res.rows[0].board_id]);
   });
+}
+
+// --- Verbindungen --------------------------------------------------------------------------
+
+/** Verbindet zwei Knoten: Unter `fromId` erscheint `toId` als Spiegelknoten. Beide muss der Betrachter sehen. */
+export async function createLink(viewer: Viewer, fromId: number, toId: number): Promise<NodeLink> {
+  if (fromId === toId) throw new HttpError(400, "Ein Knoten kann nicht mit sich selbst verbunden werden.");
+  const { rows } = await query<{ found: number; item: NodeLink | null }>(
+    `WITH ends AS (
+       SELECT n.id, n.board_id FROM nodes n
+        WHERE n.id IN ($1::int, $2::int) AND ${visible("n.board_id", "$3::boolean", "$4::int")}
+     ),
+     l AS (
+       INSERT INTO node_links (from_id, to_id)
+       SELECT $1::int, $2::int WHERE (SELECT count(*) FROM ends) = 2
+       ON CONFLICT DO NOTHING
+       RETURNING *
+     ),
+     touch AS (UPDATE boards SET updated_at = now() WHERE id IN (SELECT board_id FROM ends) AND EXISTS (SELECT 1 FROM l))
+     SELECT (SELECT count(*)::int FROM ends) AS found, (SELECT ${LINK_JSON} FROM l) AS item`,
+    [fromId, toId, viewer.role === "admin", viewer.id],
+  );
+  if (rows[0].found < 2) throw new HttpError(404, "Knoten nicht gefunden");
+  if (!rows[0].item) throw new HttpError(409, "Diese zwei Knoten sind schon verbunden.");
+  return rows[0].item;
+}
+
+/** Löst eine Verbindung; die Knoten selbst bleiben. */
+export async function deleteLink(viewer: Viewer, id: number): Promise<void> {
+  const vis = (board: string) => visible(board, "$2::boolean", "$3::int");
+  const res = await query(
+    `WITH l AS (
+       DELETE FROM node_links l USING nodes f, nodes t
+        WHERE l.id = $1::int AND f.id = l.from_id AND t.id = l.to_id AND ${vis("f.board_id")} AND ${vis("t.board_id")}
+       RETURNING f.board_id AS from_board, t.board_id AS to_board
+     ),
+     touch AS (UPDATE boards SET updated_at = now() WHERE id IN (SELECT from_board FROM l UNION SELECT to_board FROM l))
+     SELECT 1 FROM l`,
+    [id, viewer.role === "admin", viewer.id],
+  );
+  if (res.rowCount === 0) throw new HttpError(404, "Verbindung nicht gefunden");
 }
 
 // --- Tasks -------------------------------------------------------------------------------

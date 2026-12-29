@@ -46,6 +46,17 @@ Tipp: Die Region der Vercel Functions sollte zur Region der Neon-Datenbank passe
 einen Umweg. Zurzeit laufen beide in Frankfurt (`fra1` bzw. AWS eu-central-1).
 Neue Migrationen laufen nach dem Deploy beim ersten Datenbankzugriff automatisch.
 
+### Claude einrichten
+
+«Claude-Input» in der Mindmap ruft Claude auf (Modell `claude-opus-5-6`, siehe [src/lib/claude.ts](src/lib/claude.ts)).
+Dafür gibt es zwei Wege:
+
+- **Eigener Schlüssel:** auf Vercel `ANTHROPIC_API_KEY` eintragen und neu deployen. Bezahlt wird bei Anthropic.
+- **AI Gateway von Neon:** Ohne eigenen Schlüssel nimmt die App `NEON_AI_GATEWAY_BASE_URL` und `NEON_AI_GATEWAY_TOKEN`.
+  Beide setzt die Neon-Integration. In der Neon-Konsole braucht es unter «Billing» ein Guthaben («AI gateway credits»).
+
+Fehlt der Zugang oder das Guthaben, sagt es der Zettel. Alles andere läuft auch ohne Claude.
+
 ## Einbettung im Portal
 
 Das Ideen-Board darf im [Portal](https://github.com/mstalder/portal) per iframe angezeigt werden, sonst nirgends.
@@ -95,9 +106,9 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   Lange Titel brechen auf den Karten um (auch lange Wörter wie Links), es bleibt immer der ganze Text sichtbar.
 - **Suche:** Beide Bereiche haben oben ein Suchfeld. Gross-/Kleinschreibung und Akzente spielen keine Rolle
   («kase» findet «Käserei»), bei mehreren Wörtern muss jedes vorkommen.
-  - Mindmap: sucht in den Knotentiteln der sichtbaren Ebenen. Nicht passende Knoten werden abgedunkelt,
-    die Liste unter dem Feld zeigt die Treffer mit ihrem Pfad. Ein Klick (oder ↑/↓ und Enter) springt zum Knoten
-    und klappt seinen Zweig auf. Liegt ein Treffer in einem zugeklappten Zweig, bleibt dessen sichtbarer Knoten hell.
+  - Mindmap: sucht in den Knotentiteln der sichtbaren Ebenen, auch in Spiegelknoten. Nicht passende Knoten werden
+    abgedunkelt, die Liste unter dem Feld zeigt die Treffer mit ihrem Pfad. Ein Klick (oder ↑/↓ und Enter) springt zum
+    Knoten und klappt seinen Zweig auf. Liegt ein Treffer in einem zugeklappten Zweig, bleibt dessen sichtbarer Knoten hell.
   - Board: filtert die Karten nach Titel, Beschreibung, Checkliste und zuständiger Person; das Feld zeigt
     «x von y». Ziehen und Sortieren geht auch gefiltert. Neue oder verschobene Tasks bleiben sichtbar, bis man die
     Suche ändert.
@@ -131,6 +142,24 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   ziehen, «↑»/«↓» in der Knotenleiste oder Alt+↑/↓.
 - **Checkliste:** Unterknoten eines Knotens mit Task zeigen ein Kästchen. Ein Klick darauf (oder «In Checkliste» in der
   Knotenleiste) trägt den Knoten als Checklistenpunkt in diesen Task ein. Das Kästchen wird danach lila, abgehakt grün.
+- **Knoten verbinden:** «Verbinden» in der Knotenleiste, dann das Ziel anklicken. Es steht danach als gestrichelter
+  Spiegelknoten unter dem ersten Knoten. Pfeile quer durch die Mindmap gibt es nicht.
+  - Während der Wahl lässt sich die Ansicht weiter bewegen, durchsuchen und auf- oder zuklappen. Esc, «Abbrechen» oder
+    ein Klick auf die freie Fläche bricht ab.
+  - «↗» auf dem Spiegel (oder Doppelklick) springt zum Original. Dieses zeigt eine Kette mit der Anzahl seiner Spiegel,
+    ein Klick darauf springt der Reihe nach zu ihnen.
+  - Hat das Original Unterknoten, steht ihre Anzahl auf dem Spiegel. Ein Klick darauf zeigt sie auch dort.
+  - «Verbindung lösen» entfernt nur den Spiegel, beide Knoten bleiben. Bearbeiten, verschieben und in eine Spalte ziehen
+    lässt sich nur das Original. Wird es gelöscht, verschwinden auch seine Spiegel.
+  - Verbinden geht auch über Boards hinweg. Die Verbindung sieht nur, wer beide Boards sieht. Zwei Knoten lassen sich
+    nur einmal verbinden, egal in welcher Richtung.
+- **Claude-Input:** Hat ein Knoten Unterknoten, macht Claude daraus einen kurzen Auftrag, zum Beispiel für eine
+  Korrektur. «Claude-Input» in der Knotenleiste zeigt ihn auf einem Zettel unter dem Knoten: bei Bedarf anpassen,
+  «Kopieren» und in Claude einfügen.
+  - Erledigte Unterknoten (Task erledigt oder in der Checkliste abgehakt) lässt er weg, ausser alle sind erledigt.
+    Beschreibungen und offene Checklistenpunkte ihrer Tasks fliessen ein, Spiegelknoten nicht.
+  - Haben sich die Unterknoten seither geändert, steht unten «Veraltet»; ein Klick darauf fasst neu zusammen.
+  - Der Text bleibt, bis die Seite neu lädt. Gespeichert wird er nicht.
 - **Knoten löschen:** Hängen Tasks am Knoten oder an seinen Unterknoten, fragt die App, ob sie mitgelöscht werden sollen.
   Sonst bleiben sie ohne Verknüpfung im Board.
 - **Zu- und Aufklappen:** Knoten mit Unterknoten zeigen rechts ein «‹». Ein Klick blendet den ganzen Zweig aus,
@@ -150,7 +179,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Alt+↑/↓ verschieben, Entf löschen,
-  Esc Auswahl aufheben. Bei mehreren markierten Knoten: Alt+↑/↓ und Esc
+  Esc Auswahl aufheben. Bei mehreren markierten Knoten: Alt+↑/↓ und Esc. Bei einem Spiegelknoten: Enter/F2 zum Original,
+  Tab Unterknoten des Originals anlegen, Entf Verbindung lösen
 
 Änderungen der anderen erscheinen,
 sobald das Fenster wieder in den Vordergrund kommt. Es gibt kein Dauer-Polling, damit Neon im Leerlauf schlafen kann.
@@ -162,19 +192,23 @@ src/
   app/
     page.tsx                 Arbeitsbereich (nur angemeldet)
     login/                   Anmeldung mit WebGL-Hintergrund
-    api/                     JSON-API: auth, account, admin, state, boards, nodes, tasks
+    api/                     JSON-API: auth, account, admin, state, boards, nodes, links, tasks
   components/
     Workspace.tsx            Ansichten, Ebenen, Drag & Drop, Dialoge
     Kanban.tsx               Board-Spalten und Karten
     TaskDrawer.tsx           Task-Details: Beschreibung, Zuständig, Checkliste, Mindmap-Verknüpfung
     SearchField.tsx          Suchfeld der Bereiche, mit Trefferliste für die Mindmap
+    NodeToolbar.tsx          Leiste über dem gewählten Knoten
+    MirrorBar.tsx            Leiste über einem gewählten Spiegelknoten
     MarkBar.tsx              Leiste für mehrere markierte Knoten
+    ClaudeNote.tsx           Zettel «Claude-Input»; die Texte dazu hält useClaudeInput.ts
     RichText.tsx             Beschreibung als Absätze, Listen, Links und Formatierung (nie als HTML)
     DescriptionEditor.tsx    Beschreibung bearbeiten: Feld mit Leiste für fett, kursiv, unterstrichen, Farbe, Listen
     AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
     mindmap/engine.ts        Three.js-Szene (Ebenen, Karten, Kanten, Picking, Kamera)
     mindmap/layout.ts        Baum-Layout einer Mindmap
     mindmap/tree.ts          Zweige, Reihenfolge und Verschieben von einem oder mehreren Knoten
+    mindmap/band.ts          Gummiband beim Verbinden
     mindmap/textures.ts      Karten und Ebenen als Canvas-Texturen
   lib/
     db.ts                    Postgres-Pool und Migrationsstart
@@ -183,6 +217,9 @@ src/
     repo.ts                  Datenzugriff
     richtext.ts              Textformat der Beschreibung: **fett**, *kursiv*, __unterstrichen__, {rot:Farbe}, Listen
     search.ts                Suche: Vergleichsform (ohne Akzente), Wortabgleich, Suchtext eines Tasks
+    checklist.ts             Knoten als Punkt in der Checkliste des übergeordneten Tasks
+    outline.ts               Unterknoten eines Knotens als Text für Claude
+    claude.ts                Anfrage an Claude und verständliche Fehlermeldungen
     http.ts                  Validierung, Fehlerbehandlung, Origin-Prüfung
 ```
 
@@ -196,6 +233,9 @@ src/
   «nicht gefunden» (Prüfung in jeder API-Route, siehe `boardAccess`, `nodeAccess`, `taskAccess` und `moveNodes`
   in src/lib/repo.ts).
 - Pro Konto speichert die App die Zeitpunkte der letzten 10 Logins, keine IP-Adressen oder Geräte.
+- «Claude-Input» schickt beim Öffnen des Zettels Titel und Pfad des Knotens, seine Unterknoten sowie Beschreibungen und
+  offene Checklistenpunkte ihrer Tasks an Claude (direkt an Anthropic oder über das AI Gateway von Neon). Dort dürfen sie
+  bis zu 30 Tage aufbewahrt werden. Der Schlüssel bleibt auf dem Server.
 - Beschreibungen werden als Text gespeichert und dargestellt, nie als HTML. Formatierungen stehen als Markierungen
   im Text; der Editor speichert nur Text und diese Formate, eingefügtes HTML geht verloren. Links öffnen in einem
   neuen Tab mit `noopener`.

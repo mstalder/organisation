@@ -9,10 +9,17 @@ export interface MutationResult<T> {
   item?: T;
 }
 
+/** Knopf in einer Meldung, z. B. «Rückgängig». */
+export interface ToastAction {
+  label: string;
+  run(): void;
+}
+
 export interface Toast {
   id: number;
   text: string;
   tone: "info" | "ok" | "error";
+  action?: ToastAction;
 }
 
 /**
@@ -27,11 +34,16 @@ export function useAppData(initial: AppState) {
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const toastId = useRef(0);
 
-  const toast = useCallback((text: string, tone: Toast["tone"] = "info") => {
-    const id = ++toastId.current;
-    setToasts((list) => [...list.slice(-3), { id, text, tone }]);
-    window.setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), tone === "error" ? 6000 : 3500);
-  }, []);
+  const dismissToast = useCallback((id: number) => setToasts((list) => list.filter((t) => t.id !== id)), []);
+
+  const toast = useCallback(
+    (text: string, tone: Toast["tone"] = "info", action?: ToastAction) => {
+      const id = ++toastId.current;
+      setToasts((list) => [...list.slice(-3), { id, text, tone, action }]);
+      window.setTimeout(() => dismissToast(id), action ? 7000 : tone === "error" ? 6000 : 3500);
+    },
+    [dismissToast],
+  );
 
   const refresh = useCallback(async () => {
     if (pending.current > 0) return;
@@ -89,7 +101,10 @@ export function useAppData(initial: AppState) {
   /** Nur lokal ändern, z. B. temporäre IDs nach dem Anlegen durch die echten ersetzen. */
   const setLocal = useCallback((fn: (s: AppState) => AppState) => setState(fn), []);
 
-  return { state, mutate, refresh, toast, toasts, setLocal };
+  /** Wartet, bis alle bisherigen Änderungen auf dem Server sind. */
+  const saved = useCallback(() => queue.current, []);
+
+  return { state, mutate, refresh, saved, toast, toasts, dismissToast, setLocal };
 }
 
 const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "";

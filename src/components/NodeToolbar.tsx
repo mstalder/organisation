@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
+import type { ChecklistState } from "@/lib/checklist";
+import { clip } from "./client";
 import {
   ArrowDownIcon,
   ArrowRightIcon,
@@ -9,11 +11,12 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
+  ConnectIcon,
   PencilIcon,
   PlusIcon,
+  SummaryIcon,
   TrashIcon,
 } from "./Icons";
-import type { ChecklistState } from "./mindmap/keys";
 
 export type ToolbarMode = "menu" | "add" | "rename" | "delete";
 
@@ -22,7 +25,9 @@ interface Props {
   title: string;
   hasTask: boolean;
   descendants: number;
-  /** Zugeklappt: Die Unterknoten sind in der Mindmap ausgeblendet. */
+  /** So viele Karten hängen darunter: Unterknoten und Spiegel. */
+  cardsBelow: number;
+  /** Zugeklappt: Sie sind in der Mindmap ausgeblendet. */
   folded: boolean;
   /** Titel der Tasks, die mit dem Knoten oder einem seiner Unterknoten verknüpft sind. */
   linkedTasks: string[];
@@ -36,6 +41,11 @@ interface Props {
   onMakeTask(): void;
   onOpenTask(): void;
   onAddToChecklist(): void;
+  /** Ziel für eine Verbindung wählen. */
+  onConnect(): void;
+  /** Zettel «Claude-Input» öffnen bzw. schliessen (null: Es gibt nichts zusammenzufassen). */
+  onToggleNote: (() => void) | null;
+  noteOpen: boolean;
   onToggleFold(): void;
   /** Gibt es darüber bzw. darunter einen Geschwisterknoten, mit dem er den Platz tauschen kann? */
   canMoveUp: boolean;
@@ -44,10 +54,6 @@ interface Props {
   onMove(dir: -1 | 1): void;
   onEditBoard(): void;
   onClose(): void;
-}
-
-function clip(text: string, max = 48) {
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
 const CHECKLIST_BUTTON: Record<ChecklistState, { label: string; className: string; title: (task: string) => string }> = {
@@ -114,7 +120,7 @@ export default function NodeToolbar(props: Props) {
   return (
     <div className="node-toolbar-inner" onPointerDown={stop} onDoubleClick={stop} role="toolbar" aria-label="Knoten bearbeiten">
       {(mode === "add" || mode === "rename") && (
-        <form onSubmit={submit} style={{ display: "flex", gap: 4, margin: 0 }}>
+        <form onSubmit={submit}>
           <input
             ref={inputRef}
             autoFocus
@@ -189,7 +195,7 @@ export default function NodeToolbar(props: Props) {
             <>
               <button type="button" className="tb" onClick={() => open("rename")} title="Umbenennen (Enter)">
                 <PencilIcon size={14} />
-                Umbenennen
+                <span className="tb-opt">Umbenennen</span>
               </button>
               {props.hasTask ? (
                 <button type="button" className="tb" onClick={props.onOpenTask}>
@@ -213,16 +219,32 @@ export default function NodeToolbar(props: Props) {
                   {CHECKLIST_BUTTON[props.checklist.state].label}
                 </button>
               )}
-              {props.descendants > 0 && (
+              <button type="button" className="tb" onClick={props.onConnect} title="Mit einem anderen Knoten verbinden">
+                <ConnectIcon size={14} />
+                Verbinden
+              </button>
+              {props.onToggleNote && (
+                <button
+                  type="button"
+                  className={`tb${props.noteOpen ? " listed" : ""}`}
+                  onClick={props.onToggleNote}
+                  aria-pressed={props.noteOpen}
+                  title="Unterknoten kurz zusammenfassen, als Input für Claude"
+                >
+                  <SummaryIcon size={14} />
+                  Claude-Input
+                </button>
+              )}
+              {props.cardsBelow > 0 && (
                 <button
                   type="button"
                   className={`tb${props.folded ? " listed" : ""}`}
                   onClick={props.onToggleFold}
                   aria-pressed={props.folded}
-                  title={props.folded ? `${props.descendants} Unterknoten wieder zeigen` : "Unterknoten ausblenden"}
+                  title={props.folded ? `${props.cardsBelow} Unterknoten wieder zeigen` : "Unterknoten ausblenden"}
                 >
                   {props.folded ? <ChevronRightIcon size={14} /> : <ChevronLeftIcon size={14} />}
-                  {props.folded ? `Aufklappen (${props.descendants})` : "Zuklappen"}
+                  <span className="tb-opt">{props.folded ? `Aufklappen (${props.cardsBelow})` : "Zuklappen"}</span>
                 </button>
               )}
               {(props.canMoveUp || props.canMoveDown) && (
@@ -249,15 +271,21 @@ export default function NodeToolbar(props: Props) {
                   </button>
                 </>
               )}
-              <span className="tb-sep" />
-              <button type="button" className="tb danger" onClick={() => open("delete")} aria-label="Knoten löschen" title="Löschen (Entf)">
-                <TrashIcon size={14} />
-              </button>
             </>
           )}
-          <button type="button" className="tb" onClick={props.onClose} aria-label="Auswahl aufheben">
-            <CloseIcon size={14} />
-          </button>
+          <div className="tb-end">
+            {props.kind === "node" && (
+              <>
+                <span className="tb-sep" />
+                <button type="button" className="tb danger" onClick={() => open("delete")} aria-label="Knoten löschen" title="Löschen (Entf)">
+                  <TrashIcon size={14} />
+                </button>
+              </>
+            )}
+            <button type="button" className="tb" onClick={props.onClose} aria-label="Auswahl aufheben">
+              <CloseIcon size={14} />
+            </button>
+          </div>
         </>
       )}
     </div>

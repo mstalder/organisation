@@ -77,6 +77,52 @@ export const LinkIcon = (p: IconProps) => (
   </svg>
 );
 
+/** Knoten verbinden: Punkt, von dem ein Pfeil ausgeht. */
+export const ConnectIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <circle cx="5.5" cy="18.5" r="2.5" />
+    <path d="M8 16L18.5 5.5M11 5h8v8" />
+  </svg>
+);
+
+/** Verbindung lösen: durchgestrichene Kette. */
+export const UnlinkIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M10.5 7.2l1.5-1.6a4.6 4.6 0 0 1 6.5 6.5l-1.6 1.5" />
+    <path d="M13.5 16.8L12 18.4a4.6 4.6 0 0 1-6.5-6.5l1.6-1.5" />
+    <path d="M4 4l16 16" />
+  </svg>
+);
+
+/** Vom Spiegel zum Original springen. */
+export const OriginIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M7 17L17 7M8.5 7H17v8.5" />
+  </svg>
+);
+
+/** Text für Claude: Zeilen, die zusammengefasst werden. */
+export const SummaryIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M4 6h16M4 11h16M4 16h7" />
+    <path d="M17.5 14.5v6M14.8 18l2.7 2.7 2.7-2.7" />
+  </svg>
+);
+
+export const CopyIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <rect x="8.5" y="8.5" width="11" height="11.5" rx="2" />
+    <path d="M15.5 8.5V6a2 2 0 0 0-2-2H6.5a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2" />
+  </svg>
+);
+
+export const RefreshIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5" />
+    <path d="M19.8 3.5v4.3h-4.3" />
+  </svg>
+);
+
 export const ChevronDownIcon = (p: IconProps) => (
   <svg {...base({ size: 14, ...p })}>
     <path d="M6 9l6 6 6-6" />

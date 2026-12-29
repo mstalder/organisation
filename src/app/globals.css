@@ -924,11 +924,16 @@ html[data-resizing="column"] * {
 }
 
 .stage {
+  /* Abfragecontainer: Leisten und Zettel darin richten sich nach der Grösse der Bühne. */
+  container: stage / size;
   position: relative;
-  flex: 1;
+  /* 1px statt 0: Ist die Höhe des Bereichs offen (schmales Fenster), rechnet Chrome sonst mit 100cqh = 0. */
+  flex: 1 1 1px;
   min-height: 280px;
   border-radius: 12px;
   overflow: hidden;
+  /* Anders als hidden rollt clip auch dann nicht, wenn ein Feld am Rand den Fokus bekommt. */
+  overflow: clip;
   background: #101017;
 }
 .stage-fallback {
@@ -1047,6 +1052,49 @@ html[data-resizing="column"] * {
   background: rgba(124, 58, 237, 0.14);
   pointer-events: none;
 }
+/* Verbinden: Gummiband vom Knoten zur Maus (zeichnet die Mindmap-Szene) und Hinweis oben auf der Bühne */
+.stage-band {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  pointer-events: none;
+}
+.stage-band path:first-child {
+  stroke: #22d3ee;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 7 5;
+}
+.stage-band path:last-child {
+  fill: #22d3ee;
+}
+.link-hint {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 6px 6px 16px;
+  border: 1px solid #22d3ee;
+  border-radius: 12px;
+  background: #0e2a31;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.link-hint span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .stage-loading {
   position: absolute;
   inset: 0;
@@ -1057,7 +1105,9 @@ html[data-resizing="column"] * {
   font-size: 13px;
 }
 
-.node-toolbar {
+/* Leiste und Zettel zur gewählten Karte. Wo ihre linke obere Ecke liegt, bestimmt die Mindmap-Szene. */
+.node-toolbar,
+.note-anchor {
   position: absolute;
   left: 0;
   top: 0;
@@ -1069,11 +1119,14 @@ html[data-resizing="column"] * {
   pointer-events: auto;
   position: absolute;
   left: 0;
-  bottom: 10px;
-  transform: translateX(-50%);
+  top: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  width: max-content;
+  max-width: calc(100cqw - 16px);
   padding: 5px;
   border-radius: 10px;
   background: #1f1f2b;
@@ -1086,8 +1139,20 @@ html[data-resizing="column"] * {
   opacity: 0.12;
   pointer-events: none;
 }
-.node-toolbar button.tb,
-.mark-bar button.tb {
+/* Bleibt beisammen, wenn die Leiste umbricht: Das «×» soll nie allein in einer Zeile stehen. */
+.tb-end {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+@container stage (max-width: 520px) {
+  .tb-opt,
+  .node-toolbar .tb-sep {
+    display: none;
+  }
+}
+.stage button.tb {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1101,17 +1166,15 @@ html[data-resizing="column"] * {
   font-weight: 600;
   cursor: pointer;
 }
-.node-toolbar button.tb:hover,
-.mark-bar button.tb:hover {
+.stage button.tb:hover {
   background: #2c2c3c;
   color: #fff;
 }
-.node-toolbar button.tb.primary {
+.stage button.tb.primary {
   background: var(--accent);
   color: #fff;
 }
-.node-toolbar button.tb:disabled,
-.mark-bar button.tb:disabled {
+.stage button.tb:disabled {
   opacity: 0.35;
   cursor: default;
   pointer-events: none;
@@ -1155,8 +1218,16 @@ html[data-resizing="column"] * {
   justify-content: flex-end;
   gap: 4px;
 }
+.node-toolbar form {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
 .node-toolbar input {
+  /* Darf schmaler werden, wenn die Bühne nicht für das ganze Formular reicht. */
   width: 220px;
+  min-width: 0;
   height: 30px;
   border-radius: 7px;
   border: 1px solid var(--accent-border);
@@ -1167,6 +1238,140 @@ html[data-resizing="column"] * {
 }
 .node-toolbar input:focus {
   outline: none;
+}
+
+/* Zettel «Claude-Input» unter einem Knoten */
+.claude-note {
+  pointer-events: auto;
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(452px, calc(100cqw - 16px));
+  max-height: calc(100cqh - 16px);
+  border: 1px solid #3d3d56;
+  border-radius: 12px;
+  background: var(--bg-panel);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+}
+/* Pfeil zur Karte darüber */
+.note-anchor[data-below] .claude-note::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: calc(var(--arrow) - 7px);
+  width: 14px;
+  height: 14px;
+  transform: rotate(45deg);
+  border: 1px solid #3d3d56;
+  border-width: 1px 0 0 1px;
+  background: var(--bg-panel);
+}
+.claude-note header,
+.claude-note footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.claude-note header {
+  padding: 11px 8px 9px 16px;
+}
+.claude-note h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.claude-note header span {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.note-body {
+  /* --lines: erwartete Zeilen, damit der Zettel beim Laden schon so gross ist wie nachher mit Text. */
+  flex: 0 1 calc(var(--lines) * 20px + 4px);
+  display: flex;
+  flex-direction: column;
+  min-height: 60px;
+  padding: 0 10px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.note-body textarea {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  resize: none;
+  overscroll-behavior: contain;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.note-body p {
+  margin: 0 0 14px;
+}
+.note-wait,
+.note-error {
+  overflow: hidden;
+  padding: 6px;
+  color: var(--text-2);
+}
+.note-error button.tb {
+  background: #2c2c3c;
+}
+.note-wait i {
+  display: block;
+  height: 12px;
+  margin-bottom: 12px;
+  border-radius: 6px;
+  background: #2c2c3c;
+  animation: note-wait 1.2s ease-in-out infinite alternate;
+}
+.note-wait i:nth-of-type(1) {
+  width: 62%;
+}
+.note-wait i:nth-of-type(2) {
+  width: 94%;
+  animation-delay: 0.15s;
+}
+.note-wait i:nth-of-type(3) {
+  width: 88%;
+  animation-delay: 0.3s;
+}
+.note-wait i:nth-of-type(4) {
+  width: 74%;
+  animation-delay: 0.45s;
+}
+@keyframes note-wait {
+  to {
+    background: #474760;
+  }
+}
+.claude-note footer {
+  justify-content: flex-end;
+  min-height: 50px;
+  padding: 8px 10px 10px;
+}
+.claude-note footer p {
+  flex: 1;
+  min-width: 0;
+  margin: 0 0 0 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--danger);
+}
+@container stage (max-width: 520px) {
+  /* Schmaler Zettel: Der Text bricht häufiger um. */
+  .note-body {
+    flex-basis: calc(var(--lines) * 28px + 4px);
+  }
 }
 
 /* ---------- Kanban ---------- */
@@ -2242,7 +2447,10 @@ html[data-resizing="column"] * {
   pointer-events: none;
 }
 .toast {
-  max-width: 380px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(380px, calc(100vw - 40px));
   padding: 10px 14px;
   border-radius: 10px;
   font-size: 13px;
@@ -2251,6 +2459,24 @@ html[data-resizing="column"] * {
   border: 1px solid #34344a;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
   animation: slide-in 0.18s ease-out;
+}
+.toast span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toast button {
+  flex: none;
+  pointer-events: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+.toast button:hover {
+  color: var(--accent-text-2);
+  text-decoration: underline;
 }
 .toast.error {
   border-color: #5b2333;

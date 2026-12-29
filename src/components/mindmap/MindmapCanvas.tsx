@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
-import type { Board, MindNode, Task } from "@/lib/types";
+import type { Board, MindNode, NodeLink, Task } from "@/lib/types";
 import { MindmapEngine, type EngineCallbacks } from "./engine";
 import type { DropZone, MindSelection } from "./keys";
 
@@ -11,25 +11,36 @@ export interface MindmapHandle {
   pickAt(clientX: number, clientY: number): { sel: MindSelection; fy: number } | null;
   focusNode(nodeId: number): void;
   focusBoard(boardId: number): void;
+  /** Zum Spiegelknoten dieser Verbindung. */
+  focusMirror(linkId: number): void;
   fitView(): void;
   setDropTarget(key: string | null, zone?: DropZone): void;
 }
 
 interface Props extends EngineCallbacks {
+  /** Sichtbare Boards. */
   boards: Board[];
+  /** Knoten aller Boards (Spiegel zeigen auch solche aus ausgeblendeten). */
   nodes: MindNode[];
+  links: NodeLink[];
   tasks: Task[];
   /** Zugeklappte Knoten. */
   collapsed: ReadonlySet<number>;
+  /** Aufgeklappte Spiegelknoten. */
+  openMirrors: ReadonlySet<string>;
   highlightKey: string | null;
   selectedKey: string | null;
   /** Markierte Karten, die sich zusammen ziehen lassen. */
   markedKeys: ReadonlySet<string>;
   /** Klicken markiert und Ziehen spannt einen Rahmen auf, auch ohne Shift-Taste. */
   markMode: boolean;
+  /** Knoten, der gerade verbunden wird: Der nächste Klick wählt das Ziel (null: es wird nicht verbunden). */
+  linkFrom: number | null;
   /** Karten, die zur Suche passen; alle anderen Knoten werden abgedunkelt. null = keine Suche. */
   searchKeys: ReadonlySet<string> | null;
+  /** Leiste und Zettel zur gewählten Karte. */
   overlayRef: RefObject<HTMLDivElement | null>;
+  noteRef: RefObject<HTMLDivElement | null>;
   onReady(handle: MindmapHandle | null): void;
 }
 
@@ -68,20 +79,21 @@ export default function MindmapCanvas(props: Props) {
       return () => note.remove();
     }
     engineRef.current = engine;
-    const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, markedKeys, markMode, searchKeys, overlayRef } =
-      propsRef.current;
-    engine.setData({ boards, nodes, tasks, collapsed });
-    engine.setHighlight(highlightKey);
-    engine.setSelected(selectedKey);
-    engine.setMarked(markedKeys);
-    engine.setMarkMode(markMode);
-    engine.setSearch(searchKeys);
-    engine.setOverlay(overlayRef.current);
+    const p = propsRef.current;
+    engine.setData(p);
+    engine.setHighlight(p.highlightKey);
+    engine.setSelected(p.selectedKey);
+    engine.setMarked(p.markedKeys);
+    engine.setMarkMode(p.markMode);
+    engine.setLinking(p.linkFrom);
+    engine.setSearch(p.searchKeys);
+    engine.setOverlays(p.overlayRef.current, p.noteRef.current);
     propsRef.current.onReady({
       pick: (x, y) => engine.pick(x, y),
       pickAt: (x, y) => engine.pickAt(x, y),
       focusNode: (id) => engine.focusNode(id),
       focusBoard: (id) => engine.focusBoard(id),
+      focusMirror: (id) => engine.focusMirror(id),
       fitView: () => engine.fitView(true),
       setDropTarget: (key, zone) => engine.setDropTarget(key, zone),
     });
@@ -92,11 +104,12 @@ export default function MindmapCanvas(props: Props) {
     };
   }, []);
 
-  const { boards, nodes, tasks, collapsed, highlightKey, selectedKey, markedKeys, markMode, searchKeys } = props;
+  const { boards, nodes, links, tasks, collapsed, openMirrors } = props;
+  const { highlightKey, selectedKey, markedKeys, markMode, linkFrom, searchKeys } = props;
 
   useEffect(() => {
-    engineRef.current?.setData({ boards, nodes, tasks, collapsed });
-  }, [boards, nodes, tasks, collapsed]);
+    engineRef.current?.setData({ boards, nodes, links, tasks, collapsed, openMirrors });
+  }, [boards, nodes, links, tasks, collapsed, openMirrors]);
 
   useEffect(() => {
     engineRef.current?.setHighlight(highlightKey);
@@ -113,6 +126,10 @@ export default function MindmapCanvas(props: Props) {
   useEffect(() => {
     engineRef.current?.setMarkMode(markMode);
   }, [markMode]);
+
+  useEffect(() => {
+    engineRef.current?.setLinking(linkFrom);
+  }, [linkFrom]);
 
   useEffect(() => {
     engineRef.current?.setSearch(searchKeys);

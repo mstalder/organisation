@@ -1,15 +1,19 @@
-import type { Board, MindNode, Task } from "@/lib/types";
-import { checklistState, nodeKey, rootKey, type CardAction, type ChecklistState } from "./keys";
+import { checklistState, type ChecklistState } from "@/lib/checklist";
+import type { Board, MindNode, NodeLink, Task } from "@/lib/types";
+import { mirrorKey, nodeKey, rootKey, type CardAction } from "./keys";
 
 // Baum-Layout einer Mindmap wie im Mockup: Wurzel links, Äste in der Mitte, Blätter rechts.
 // Koordinaten in "Pixeln" relativ zur linken oberen Ecke der Ebene (y nach unten).
 
-export type NodeKind = "root" | "branch" | "leaf";
+export type NodeKind = "root" | "branch" | "leaf" | "mirror";
 
 export interface LayoutNode {
   key: string;
   kind: NodeKind;
+  /** Der Knoten dieser Karte (null bei der Wurzel und bei Spiegeln). */
   nodeId: number | null;
+  /** Nur bei Spiegeln: der gezeigte Knoten und die Verbindung, zu der die Karte gehört. */
+  mirror: { nodeId: number; linkId: number } | null;
   boardId: number;
   parentKey: string | null;
   depth: number;
@@ -19,11 +23,13 @@ export interface LayoutNode {
   parentTask: Task | null;
   /** Stand des Knotens in dieser Checkliste (null, wenn es keinen übergeordneten Task gibt). */
   check: ChecklistState | null;
-  /** Anzahl direkter Unterknoten (auch wenn zugeklappt). */
+  /** So viele Spiegel dieses Knotens gibt es. */
+  mirrorCount: number;
+  /** Anzahl direkter Unterknoten und Spiegel darunter (auch wenn zugeklappt). */
   childCount: number;
   /** Zugeklappt: Die Unterknoten sind ausgeblendet. */
   folded: boolean;
-  /** Zugeklappt: So viele Knoten liegen darunter verborgen (alle Ebenen). */
+  /** Zugeklappt: So viele Knoten liegen darunter verborgen (alle Ebenen, bei Spiegeln nur die nächste). */
   hiddenCount: number;
   x: number;
   y: number;
@@ -41,23 +47,59 @@ export interface BoardLayout {
   empty: boolean;
 }
 
+/** Knoten und Verbindungen aller Boards zum Nachschlagen: Ein Spiegel zeigt auch Knoten aus anderen Boards. */
+export interface MindGraph {
+  byId: ReadonlyMap<number, MindNode>;
+  byBoard: ReadonlyMap<number, readonly MindNode[]>;
+  /** Knoten direkt an der Wurzel, je Board. */
+  tops: ReadonlyMap<number, readonly MindNode[]>;
+  children: ReadonlyMap<number, readonly MindNode[]>;
+  /** Verbindungen, deren Spiegel unter diesem Knoten stehen. */
+  linksFrom: ReadonlyMap<number, readonly NodeLink[]>;
+  /** Verbindungen, die diesen Knoten spiegeln. */
+  linksTo: ReadonlyMap<number, readonly NodeLink[]>;
+}
+
+export function buildGraph(nodes: MindNode[], links: NodeLink[]): MindGraph {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const byBoard = new Map<number, MindNode[]>();
+  const tops = new Map<number, MindNode[]>();
+  const children = new Map<number, MindNode[]>();
+  const linksFrom = new Map<number, NodeLink[]>();
+  const linksTo = new Map<number, NodeLink[]>();
+  const push = <T>(map: Map<number, T[]>, key: number, value: T) => {
+    const list = map.get(key);
+    if (list) list.push(value);
+    else map.set(key, [value]);
+  };
+  for (const n of [...nodes].sort((a, b) => a.position - b.position || a.id - b.id)) {
+    push(byBoard, n.boardId, n);
+    // Verwaiste Knoten hängen direkt an der Wurzel.
+    if (n.parentId !== null && byId.get(n.parentId)?.boardId === n.boardId) push(children, n.parentId, n);
+    else push(tops, n.boardId, n);
+  }
+  for (const link of links) {
+    if (!byId.has(link.fromId) || !byId.has(link.toId)) continue;
+    push(linksFrom, link.fromId, link);
+    push(linksTo, link.toId, link);
+  }
+  return { byId, byBoard, tops, children, linksFrom, linksTo };
+}
 
 const ROOT_W = 136;
 const ROOT_H = 52;
 const BRANCH_H = 36;
 const LEAF_H = 40;
+const MIRROR_H = 34;
 const SLOT = 50;
 const TOP = 46;
 const LEFT = 14;
 const GROUP_GAP = 8;
 const EMPTY_HINT_W = 230;
 
-/** Abstand zwischen zwei Karten derselben Spalte. */
+/** Abstand zwischen zwei Karten derselben Spalte; Spiegel stehen etwas enger. */
 const GAP_Y = SLOT - LEAF_H;
-
-export function nodeHeight(kind: NodeKind) {
-  return kind === "root" ? ROOT_H : kind === "branch" ? BRANCH_H : LEAF_H;
-}
+const MIRROR_GAP_Y = 8;
 
 /** Zeilenhöhe des Titels je Kartenart (passend zur Schrift in textures.ts). */
 export function lineHeight(kind: NodeKind) {
@@ -69,18 +111,24 @@ export function cardHeight(kind: NodeKind, lines: number) {
   const text = Math.max(1, lines) * lineHeight(kind);
   if (kind === "root") return Math.max(ROOT_H, text + 20);
   if (kind === "branch") return Math.max(BRANCH_H, text + 19);
+  if (kind === "mirror") return Math.max(MIRROR_H, text + 18);
   return Math.max(LEAF_H, text + 24);
 }
 
-// --- Zeichen auf den Karten (Checkliste, «+», Zu-/Aufklappen), rechts aussen -------------
+/** Höhe einer Karte samt Abstand zur nächsten. */
+const heightWithGap = (n: LayoutNode) => n.h + (n.kind === "mirror" ? MIRROR_GAP_Y : GAP_Y);
+
+// --- Zeichen auf den Karten (Spiegel, Checkliste, «+», Zu-/Aufklappen), rechts aussen --------
 
 export const ACTION_SIZE = 20;
 const ACTION_GAP = 4;
 const ACTION_RIGHT = 7;
 /** Zusätzliche Breite je weitere Ziffer in der Zahl eines zugeklappten Knotens. */
 const DIGIT_W = 7;
+/** Kette mit der Anzahl Spiegel: Breite ohne die Ziffern. */
+const CHAIN_W = 25;
 
-type ActionInfo = Pick<LayoutNode, "kind" | "check" | "childCount" | "folded" | "hiddenCount">;
+type ActionInfo = Pick<LayoutNode, "kind" | "check" | "mirrorCount" | "childCount" | "folded" | "hiddenCount">;
 
 export interface ActionSpot {
   action: CardAction;
@@ -93,12 +141,19 @@ export interface ActionSpot {
 
 function actionList(n: ActionInfo): CardAction[] {
   if (n.kind === "root") return [];
-  const list: CardAction[] = n.check ? ["check", "add"] : ["add"];
+  const list: CardAction[] = [];
+  if (n.kind === "mirror") list.push("origin");
+  else {
+    if (n.mirrorCount > 0) list.push("mirrors");
+    if (n.check) list.push("check");
+    list.push("add");
+  }
   if (n.childCount > 0) list.push("fold");
   return list;
 }
 
 function actionWidth(n: ActionInfo, action: CardAction) {
+  if (action === "mirrors") return CHAIN_W + String(n.mirrorCount).length * DIGIT_W;
   return action === "fold" && n.folded ? ACTION_SIZE + Math.max(0, String(n.hiddenCount).length - 1) * DIGIT_W : ACTION_SIZE;
 }
 
@@ -137,6 +192,12 @@ export function actionAt(n: LayoutNode, x: number, y: number): CardAction | null
 
 export function actionLabel(n: LayoutNode, action: CardAction): string {
   if (action === "add") return `Unterknoten unter «${n.title}» hinzufügen`;
+  if (action === "origin") return `Zum Original «${n.title}» springen`;
+  if (action === "mirrors") {
+    return n.mirrorCount === 1
+      ? `Zum Spiegel von «${n.title}» springen`
+      : `Der Reihe nach zu den ${n.mirrorCount} Spiegeln von «${n.title}» springen`;
+  }
   if (action === "fold") {
     if (!n.folded) return "Zuklappen: Unterknoten ausblenden";
     return n.hiddenCount === 1
@@ -149,96 +210,124 @@ export function actionLabel(n: LayoutNode, action: CardAction): string {
   return `Als Checklistenpunkt in «${parent}» eintragen`;
 }
 
-export function layoutBoard(
-  board: Board,
-  nodes: MindNode[],
-  taskByNode: Map<number, Task>,
-  taskCount: number,
-  preferredWidth: (n: LayoutNode) => number,
-  /** Zugeklappte Knoten: Ihre Unterknoten werden nicht angezeigt. */
-  collapsed: ReadonlySet<number> = new Set(),
-  /** Zeilen, die der Titel bei der Breite n.w braucht (lange Titel brechen um, statt abgeschnitten zu werden). */
-  lineCount: (n: LayoutNode) => number = () => 1,
-): BoardLayout {
-  const own = nodes.filter((n) => n.boardId === board.id);
-  const ids = new Set(own.map((n) => n.id));
-  const children = new Map<number | null, MindNode[]>();
-  for (const n of own) {
-    const parent = n.parentId !== null && ids.has(n.parentId) ? n.parentId : null;
-    const list = children.get(parent) ?? [];
-    list.push(n);
-    children.set(parent, list);
-  }
-  for (const list of children.values()) list.sort((a, b) => a.position - b.position || a.id - b.id);
+/** Werte, die nur einzelne Karten haben. Lage und Grösse kommen erst in den Schritten 2 bis 4 dazu. */
+const PLAIN = {
+  nodeId: null,
+  mirror: null,
+  task: null,
+  parentTask: null,
+  check: null,
+  mirrorCount: 0,
+  childCount: 0,
+  folded: false,
+  hiddenCount: 0,
+  x: 0,
+  y: 0,
+  w: 0,
+  h: 0,
+};
 
+export interface LayoutInput {
+  board: Board;
+  graph: MindGraph;
+  taskByNode: ReadonlyMap<number, Task>;
+  taskCount: number;
+  /** Zugeklappte Knoten: Ihre Unterknoten werden nicht angezeigt. */
+  collapsed: ReadonlySet<number>;
+  /** Aufgeklappte Spiegel (Schlüssel der Karte): Sie zeigen auch die Unterknoten ihres Originals. */
+  openMirrors: ReadonlySet<string>;
+  preferredWidth(n: LayoutNode): number;
+  /** Zeilen, die der Titel bei der Breite n.w braucht (lange Titel brechen um, statt abgeschnitten zu werden). */
+  lineCount(n: LayoutNode): number;
+}
+
+export function layoutBoard(input: LayoutInput): BoardLayout {
+  const { board, graph, taskByNode, taskCount, collapsed, openMirrors, preferredWidth, lineCount } = input;
+  const boardId = board.id;
+  const tops = graph.tops.get(boardId) ?? [];
   const root: LayoutNode = {
-    key: rootKey(board.id),
+    ...PLAIN,
+    key: rootKey(boardId),
     kind: "root",
-    nodeId: null,
-    boardId: board.id,
+    boardId,
     parentKey: null,
     depth: 0,
     title: board.title,
-    task: null,
-    parentTask: null,
-    check: null,
-    childCount: children.get(null)?.length ?? 0,
-    folded: false,
-    hiddenCount: 0,
+    childCount: tops.length,
     x: LEFT,
-    y: 0,
     w: ROOT_W,
     h: ROOT_H,
   };
   const result: LayoutNode[] = [root];
   const visited = new Set<number>();
 
-  /** Alle Knoten unter einem Knoten (für die Zahl auf zugeklappten Karten). */
+  /** Alle Knoten und Spiegel unter einem Knoten (für die Zahl auf zugeklappten Karten). */
   function countBelow(id: number): number {
-    const seen = new Set<number>([id]);
-    const stack = [...(children.get(id) ?? [])];
-    while (stack.length > 0) {
-      const n = stack.pop()!;
-      if (seen.has(n.id)) continue;
-      seen.add(n.id);
-      stack.push(...(children.get(n.id) ?? []));
+    const seen = new Set([id]);
+    let mirrors = 0;
+    for (const cur of seen) {
+      mirrors += graph.linksFrom.get(cur)?.length ?? 0;
+      for (const n of graph.children.get(cur) ?? []) seen.add(n.id);
     }
-    return seen.size - 1;
+    return seen.size - 1 + mirrors;
   }
 
-  // 1) Tiefe und Reihenfolge bestimmen (Zyklen und verwaiste Knoten abfangen).
+  // 1) Tiefe und Reihenfolge bestimmen (Zyklen abfangen).
   //    parentTask: der Task des nächsten Vorfahren, der einen hat (für das Checklisten-Zeichen).
-  function collect(parentId: number | null, parentKey: string, depth: number, parentTask: Task | null) {
-    for (const n of children.get(parentId) ?? []) {
+  function collect(nodes: readonly MindNode[], parentKey: string, depth: number, parentTask: Task | null) {
+    for (const n of nodes) {
       if (visited.has(n.id)) continue;
       visited.add(n.id);
+      const key = nodeKey(n.id);
       const task = taskByNode.get(n.id) ?? null;
-      const kind: NodeKind = depth === 1 ? "branch" : "leaf";
-      const childCount = children.get(n.id)?.length ?? 0;
+      const children = graph.children.get(n.id) ?? [];
+      const links = graph.linksFrom.get(n.id) ?? [];
+      const childCount = children.length + links.length;
       const folded = childCount > 0 && collapsed.has(n.id);
       result.push({
-        key: nodeKey(n.id),
-        kind,
+        ...PLAIN,
+        key,
+        kind: depth === 1 ? "branch" : "leaf",
         nodeId: n.id,
-        boardId: board.id,
+        boardId,
         parentKey,
         depth,
         title: n.title,
         task,
         parentTask,
         check: parentTask ? checklistState(parentTask, n.title) : null,
+        mirrorCount: graph.linksTo.get(n.id)?.length ?? 0,
         childCount,
         folded,
         hiddenCount: folded ? countBelow(n.id) : 0,
-        x: 0,
-        y: 0,
-        w: 0,
-        h: nodeHeight(kind),
       });
-      if (!folded) collect(n.id, nodeKey(n.id), depth + 1, task ?? parentTask);
+      if (folded) continue;
+      collect(children, key, depth + 1, task ?? parentTask);
+      for (const link of links) addMirror(mirrorKey(link.id), link.toId, link.id, key, depth + 1);
     }
   }
-  collect(null, root.key, 1, null);
+
+  /** Spiegelknoten; aufgeklappt folgen die Unterknoten des Originals, ebenfalls als Spiegel. */
+  function addMirror(key: string, nodeId: number, linkId: number, parentKey: string, depth: number) {
+    const children = graph.children.get(nodeId) ?? [];
+    const folded = children.length > 0 && !openMirrors.has(key);
+    result.push({
+      ...PLAIN,
+      key,
+      kind: "mirror",
+      mirror: { nodeId, linkId },
+      boardId,
+      parentKey,
+      depth,
+      title: graph.byId.get(nodeId)?.title ?? "",
+      childCount: children.length,
+      folded,
+      hiddenCount: folded ? children.length : 0,
+    });
+    if (folded) return;
+    for (const child of children) addMirror(`${key}/${child.id}`, child.id, linkId, key, depth + 1);
+  }
+  collect(tops, root.key, 1, null);
 
   // 2) Spaltenbreiten je Tiefe
   const widthByDepth = new Map<number, number>([[0, ROOT_W]]);
@@ -263,7 +352,7 @@ export function layoutBoard(
   }
 
   // 4) Vertikale Position: Jeder Knoten belegt einen Streifen (mindestens eine Zeile, bei mehrzeiligen
-  //    Karten entsprechend mehr), Eltern werden über ihren Kindern zentriert.
+  //    Karten entsprechend mehr, Spiegel nur ihre Höhe), Eltern werden über ihren Kindern zentriert.
   const byKey = new Map(result.map((n) => [n.key, n]));
   const kids = new Map<string, LayoutNode[]>();
   for (const n of result) {
@@ -279,7 +368,7 @@ export function layoutBoard(
     let sum = 0;
     list.forEach((child, i) => (sum += measure(child) + gapAfter(n, i, list.length)));
     // Die Wurzel steht allein in ihrer Spalte und darf über ihre Äste hinausragen.
-    const own = n.kind === "root" ? 0 : Math.max(SLOT, n.h + GAP_Y);
+    const own = n.kind === "root" ? 0 : Math.max(n.kind === "mirror" ? 0 : SLOT, heightWithGap(n));
     const e = Math.max(own, sum);
     extent.set(n.key, e);
     return e;
@@ -299,7 +388,8 @@ export function layoutBoard(
       center = (centers[0] + centers[centers.length - 1]) / 2;
       // Eine hohe Karte bleibt in ihrem Streifen und ragt nicht in den des Nachbarn.
       if (n.kind !== "root") {
-        center = Math.min(Math.max(center, top + (n.h + GAP_Y) / 2), top + ext - (n.h + GAP_Y) / 2);
+        const half = heightWithGap(n) / 2;
+        center = Math.min(Math.max(center, top + half), top + ext - half);
       }
     }
     n.y = center - n.h / 2;

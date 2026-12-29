@@ -217,7 +217,7 @@ const Card = memo(function Card({ task, board, nodeTitle, assignee, linked, flas
           {task.nodeId !== null &&
             (linked ? (
               <button type="button" className="linked-pill" onClick={() => cb.onShowNode(task.nodeId!)}>
-                ↔ verbunden
+                ↔ verknüpft
               </button>
             ) : (
               <button

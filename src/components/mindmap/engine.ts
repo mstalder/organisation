@@ -3,9 +3,19 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import type { Board, MindNode, Task } from "@/lib/types";
-import { actionAt, actionLabel, cardActions, layoutBoard, type BoardLayout, type LayoutNode } from "./layout";
-import { nodeKey, rootKey, type CardAction, type DropZone, type MindSelection } from "./keys";
+import type { Board, MindNode, NodeLink, Task } from "@/lib/types";
+import { bandPaths, type Box } from "./band";
+import {
+  actionAt,
+  actionLabel,
+  buildGraph,
+  cardActions,
+  layoutBoard,
+  type BoardLayout,
+  type LayoutNode,
+  type MindGraph,
+} from "./layout";
+import { mirrorKey, nodeKey, originKey, rootKey, type CardAction, type DropZone, type MindSelection } from "./keys";
 import { TextureFactory, cornerRadius, type TexRef } from "./textures";
 
 // WebGL-Szene für die Mindmaps: jede sichtbare Board-Mindmap ist eine Ebene (Glasplatte), die
@@ -16,9 +26,10 @@ export type { CardAction, MindSelection };
 
 export interface EngineCallbacks {
   onHover(sel: MindSelection | null): void;
+  /** Klick auf eine Karte bzw. auf die freie Fläche (null). Beim Verbinden ist es das Ziel bzw. der Abbruch. */
   onSelect(sel: MindSelection | null): void;
   onDoubleClick(sel: MindSelection): void;
-  /** Klick auf ein Zeichen einer Karte («+», Checkliste oder Zu-/Aufklappen). */
+  /** Klick auf ein Zeichen einer Karte («+», Checkliste, Zu-/Aufklappen, Sprung zu Spiegeln oder Original). */
   onCardAction(sel: MindSelection, action: CardAction): void;
   /** Klick mit Shift, Cmd oder Ctrl bzw. im Markier-Modus: Knoten markieren oder die Markierung zurücknehmen. */
   onMark(nodeId: number): void;
@@ -31,11 +42,16 @@ export interface EngineCallbacks {
 }
 
 export interface EngineData {
+  /** Sichtbare Boards. */
   boards: Board[];
+  /** Knoten aller Boards: Spiegel zeigen auch solche aus ausgeblendeten. */
   nodes: MindNode[];
+  links: NodeLink[];
   tasks: Task[];
   /** Zugeklappte Knoten (ihre Unterknoten sind ausgeblendet). */
   collapsed: ReadonlySet<number>;
+  /** Aufgeklappte Spiegel (Schlüssel ihrer Karten). */
+  openMirrors: ReadonlySet<string>;
 }
 
 interface CardView {
@@ -62,6 +78,8 @@ interface BoardView {
   curves: THREE.CubicBezierCurve3[];
   particles: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> | null;
   edgeMaterial: LineMaterial;
+  /** Gestrichelte Linien zu den Spiegeln. */
+  mirrorEdgeMaterial: LineMaterial;
   fadeMaterials: THREE.Material[];
   opacity: number;
   removing: boolean;
@@ -72,7 +90,7 @@ interface Glow {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   texKey: string | null;
   key: string | null;
-  colors: GlowColors;
+  draw(w: number, h: number, radius: number): TexRef;
 }
 
 type GlowColors = [glow: string, ring: string, border: string];
@@ -97,6 +115,12 @@ const SELECTED_GLOW: GlowColors = ["rgba(124,58,237,0.7)", "#3B2E63", "#DDD6FE"]
 /** Farbe des Einfüge-Strichs beim Umsortieren (wie der Leuchtrand eines Ablageziels). */
 const DROP_LINE = "#22D3EE";
 const DRAG_THRESHOLD = 6;
+/** Abstände in Pixeln: Leiste und Zettel zum Rand der Bühne, Leiste zur Karte, Zettel zur Karte (dort sitzt sein Pfeil). */
+const STAGE_MARGIN = 8;
+const TOOLBAR_GAP = 10;
+const NOTE_GAP = 14;
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -141,7 +165,8 @@ export class MindmapEngine {
   private glows: Record<"highlight" | "selected" | "drop" | "pulse", Glow>;
   private pulseUntil = 0;
 
-  private data: EngineData = { boards: [], nodes: [], tasks: [], collapsed: new Set() };
+  private data: EngineData = { boards: [], nodes: [], links: [], tasks: [], collapsed: new Set(), openMirrors: new Set() };
+  private graph: MindGraph = buildGraph([], []);
   private fontsReady = false;
   private disposed = false;
   private raf = 0;
@@ -166,6 +191,13 @@ export class MindmapEngine {
   private markMode = false;
   /** Leuchtrahmen der markierten und der gerade vom Rahmen erfassten Karten. */
   private markGlows = new Map<string, Glow>();
+  /** Rahmen um die Spiegel bzw. das Original des gewählten Knotens und des Knotens unter der Maus. */
+  private partnerGlows = new Map<string, Glow>();
+  /** Verbinden: Schlüssel der Karte, von der die Verbindung ausgeht (null: es wird nicht verbunden). */
+  private linkFrom: string | null = null;
+  /** Mauszeiger auf der Bühne, solange verbunden wird: Dort endet das Gummiband. */
+  private linkPointer: { x: number; y: number } | null = null;
+  private band: { svg: SVGSVGElement; line: SVGPathElement; tip: SVGPathElement };
   /** Aufgespannter Rahmen: das Element, die Knoten darin und davon jene, die beim Loslassen markiert werden. */
   private frameEl: HTMLDivElement;
   private frameNodes: LayoutNode[] = [];
@@ -179,6 +211,9 @@ export class MindmapEngine {
   private draggingKeys: ReadonlySet<string> = new Set();
   private pressed: Press | null = null;
   private overlayEl: HTMLElement | null = null;
+  private noteEl: HTMLElement | null = null;
+  /** Der Zettel ist offen und die Kamera hat ihm schon Platz gemacht. */
+  private noteShown = false;
   private camAnim: {
     fromPos: THREE.Vector3;
     toPos: THREE.Vector3;
@@ -186,6 +221,8 @@ export class MindmapEngine {
     toTarget: THREE.Vector3;
     t: number;
     duration: number;
+    /** Die Kamera macht gerade Platz für den Zettel: Er bleibt so lange unter seiner Karte. */
+    forNote: boolean;
   } | null = null;
 
   constructor(
@@ -272,6 +309,12 @@ export class MindmapEngine {
     this.frameEl.hidden = true;
     container.appendChild(this.frameEl);
 
+    const svgEl = <K extends "svg" | "path">(name: K) => document.createElementNS("http://www.w3.org/2000/svg", name);
+    this.band = { svg: svgEl("svg"), line: svgEl("path"), tip: svgEl("path") };
+    this.band.svg.classList.add("stage-band");
+    this.band.svg.append(this.band.line, this.band.tip);
+    container.appendChild(this.band.svg);
+
     const canvas = this.renderer.domElement;
     canvas.addEventListener("pointerdown", this.onPointerDown, { capture: true });
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -297,6 +340,7 @@ export class MindmapEngine {
     const boardSetChanged =
       data.boards.map((b) => b.id).join(",") !== this.data.boards.map((b) => b.id).join(",");
     this.data = data;
+    this.graph = buildGraph(data.nodes, data.links);
     if (boardSetChanged) this.needsFit = true;
     this.sync();
   }
@@ -313,6 +357,7 @@ export class MindmapEngine {
     this.selectedKey = key;
     this.placeGlow(this.glows.selected, key);
     this.placeGlow(this.glows.highlight, this.highlightKey && this.highlightKey !== key ? this.highlightKey : null);
+    this.placePartners();
     this.applyEdgeHighlight();
   }
 
@@ -325,6 +370,20 @@ export class MindmapEngine {
   /** Markier-Modus: Klicken markiert und Ziehen spannt einen Rahmen auf, wie sonst mit Shift, Cmd oder Ctrl. */
   setMarkMode(on: boolean) {
     this.markMode = on;
+  }
+
+  /**
+   * Verbinden: Von diesem Knoten geht ein Gummiband zur Maus, der nächste Klick auf einen anderen Knoten wählt das Ziel
+   * (onSelect). Die Kamera bleibt frei, und Zweige lassen sich aufklappen, damit jedes Ziel erreichbar ist.
+   */
+  setLinking(nodeId: number | null) {
+    const key = nodeId === null ? null : nodeKey(nodeId);
+    if (key === this.linkFrom) return;
+    this.linkFrom = key;
+    this.linkPointer = null;
+    this.setDropTarget(null);
+    this.setHover(null);
+    this.placePartners();
   }
 
   /** Suche: Nur diese Karten bleiben hell, alle übrigen Knoten werden abgedunkelt. null hebt das auf. */
@@ -340,8 +399,10 @@ export class MindmapEngine {
     this.placeDrop();
   }
 
-  setOverlay(el: HTMLElement | null) {
-    this.overlayEl = el;
+  /** Leiste und Zettel zur gewählten Karte: Ihr Inhalt kommt von React, die Szene hält sie an der richtigen Stelle. */
+  setOverlays(toolbar: HTMLElement | null, note: HTMLElement | null) {
+    this.overlayEl = toolbar;
+    this.noteEl = note;
   }
 
   /** Was liegt unter einem Bildschirmpunkt? */
@@ -362,6 +423,11 @@ export class MindmapEngine {
 
   focusBoard(boardId: number) {
     this.focusKey(rootKey(boardId));
+  }
+
+  /** Fliegt zum Spiegelknoten dieser Verbindung. */
+  focusMirror(linkId: number) {
+    this.focusKey(mirrorKey(linkId));
   }
 
   fitView(animate = true) {
@@ -403,9 +469,12 @@ export class MindmapEngine {
     canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     for (const v of this.views.values()) this.disposeView(v);
     this.views.clear();
-    for (const glow of [...Object.values(this.glows), ...this.markGlows.values()]) glow.mesh.material.dispose();
+    for (const glow of [...Object.values(this.glows), ...this.markGlows.values(), ...this.partnerGlows.values()]) {
+      glow.mesh.material.dispose();
+    }
     this.insertBar.material.dispose();
     this.frameEl.remove();
+    this.band.svg.remove();
     this.controls.dispose();
     this.grid.geometry.dispose();
     this.grid.material.dispose();
@@ -453,19 +522,19 @@ export class MindmapEngine {
         view = this.createView(board.id);
       }
       view.order = order;
-      const nodes = this.data.nodes.filter((n) => n.boardId === board.id);
-      const signature = this.signature(board, nodes, taskByNode, taskCount.get(board.id) ?? 0);
+      const count = taskCount.get(board.id) ?? 0;
+      const signature = this.signature(board, taskByNode, count);
       if (signature !== view.signature) {
-        const count = taskCount.get(board.id) ?? 0;
-        const layout = layoutBoard(
+        const layout = layoutBoard({
           board,
-          nodes,
+          graph: this.graph,
           taskByNode,
-          count,
-          this.tex.preferredWidth,
-          this.data.collapsed,
-          this.tex.lineCount,
-        );
+          taskCount: count,
+          collapsed: this.data.collapsed,
+          openMirrors: this.data.openMirrors,
+          preferredWidth: this.tex.preferredWidth,
+          lineCount: this.tex.lineCount,
+        });
         this.buildView(view, layout);
         view.signature = signature;
       }
@@ -482,16 +551,29 @@ export class MindmapEngine {
 
   private hasRendered = false;
 
-  private signature(board: Board, nodes: MindNode[], taskByNode: Map<number, Task>, taskCount: number) {
+  private signature(board: Board, taskByNode: Map<number, Task>, taskCount: number) {
+    const { byBoard, linksFrom, linksTo } = this.graph;
     const parts = [board.title, board.color, board.letter, String(taskCount)];
-    for (const n of nodes) {
+    for (const n of byBoard.get(board.id) ?? []) {
       const t = taskByNode.get(n.id);
       // Titel und Checkliste des Tasks bestimmen das Checklisten-Zeichen seiner Unterknoten.
       const checklist = t ? t.checklist.map((c) => `${c.done ? "x" : "o"}${c.text}`).join("\u0001") : "";
       const fold = this.data.collapsed.has(n.id) ? "z" : "";
       parts.push(`${n.id}:${n.parentId}:${n.position}:${fold}:${n.title}:${t ? `${t.status}:${t.title}:${checklist}` : ""}`);
+      parts.push(`>${linksTo.get(n.id)?.length ?? 0}`);
+      for (const link of linksFrom.get(n.id) ?? []) parts.push(this.mirrorSignature(link.toId, mirrorKey(link.id)));
     }
     return parts.join("|");
+  }
+
+  /** Was ein Spiegel zeigt: den Titel des Originals und die Anzahl Unterknoten, aufgeklappt auch diese. */
+  private mirrorSignature(nodeId: number, key: string): string {
+    const children = this.graph.children.get(nodeId) ?? [];
+    const open = this.data.openMirrors.has(key) ? children : [];
+    return [
+      `${key}:${children.length}:${this.graph.byId.get(nodeId)?.title}`,
+      ...open.map((child) => this.mirrorSignature(child.id, `${key}/${child.id}`)),
+    ].join("|");
   }
 
   private createView(boardId: number): BoardView {
@@ -502,6 +584,18 @@ export class MindmapEngine {
     const edgeMaterial = new LineMaterial({ color: 0xffffff, linewidth: 2, transparent: true, opacity: 0.55, depthWrite: false });
     edgeMaterial.resolution.set(this.width, this.height);
     edgeMaterial.userData.base = 0.55;
+    const mirrorEdgeMaterial = new LineMaterial({
+      color: 0x8a8aa0,
+      linewidth: 1.5,
+      dashed: true,
+      dashSize: 4,
+      gapSize: 4,
+      transparent: true,
+      opacity: 1,
+      depthWrite: false,
+    });
+    mirrorEdgeMaterial.resolution.set(this.width, this.height);
+    mirrorEdgeMaterial.userData.base = 1;
     const view: BoardView = {
       boardId,
       order: 0,
@@ -515,6 +609,7 @@ export class MindmapEngine {
       curves: [],
       particles: null,
       edgeMaterial,
+      mirrorEdgeMaterial,
       fadeMaterials: [],
       opacity: 0,
       removing: false,
@@ -525,6 +620,7 @@ export class MindmapEngine {
   }
 
   private clearView(view: BoardView, releaseTextures = true) {
+    const shared: (THREE.Material | undefined)[] = [view.edgeMaterial, view.mirrorEdgeMaterial, this.highlightEdgeMaterial];
     for (const child of [...view.content.children]) {
       view.content.remove(child);
       // Leuchtrahmen und Einfüge-Strich gehören der Szene: Sie bleiben erhalten und werden danach neu platziert.
@@ -532,7 +628,7 @@ export class MindmapEngine {
       const obj = child as THREE.Mesh | Line2 | THREE.Points;
       if (obj.geometry && obj.geometry !== this.unitPlane) obj.geometry.dispose();
       const mat = (obj as THREE.Mesh).material as THREE.Material | undefined;
-      if (mat && mat !== view.edgeMaterial && mat !== this.highlightEdgeMaterial) mat.dispose();
+      if (mat && !shared.includes(mat)) mat.dispose();
     }
     if (releaseTextures) for (const key of view.texKeys) this.tex.release(key);
     view.texKeys = [];
@@ -540,12 +636,13 @@ export class MindmapEngine {
     view.edges.clear();
     view.curves = [];
     view.particles = null;
-    view.fadeMaterials = [view.edgeMaterial];
+    view.fadeMaterials = [view.edgeMaterial, view.mirrorEdgeMaterial];
   }
 
   private disposeView(view: BoardView) {
     this.clearView(view);
     view.edgeMaterial.dispose();
+    view.mirrorEdgeMaterial.dispose();
     this.scene.remove(view.group);
   }
 
@@ -607,9 +704,14 @@ export class MindmapEngine {
       );
       const geometry = new LineGeometry();
       geometry.setPositions(curve.getPoints(28).flatMap((v) => [v.x, v.y, v.z]));
-      const line = new Line2(geometry, view.edgeMaterial);
+      const line = new Line2(geometry, n.kind === "mirror" ? view.mirrorEdgeMaterial : view.edgeMaterial);
       line.renderOrder = 1;
       view.content.add(line);
+      if (n.kind === "mirror") {
+        // Bleibt immer gestrichelt: ohne Lichtpunkt und ohne Hervorhebung des Pfads.
+        line.computeLineDistances();
+        continue;
+      }
       view.edges.set(n.key, line);
       view.curves.push(curve);
     }
@@ -682,7 +784,7 @@ export class MindmapEngine {
     }
   }
 
-  private animateCamera(pos: THREE.Vector3, target: THREE.Vector3, animate: boolean) {
+  private animateCamera(pos: THREE.Vector3, target: THREE.Vector3, animate: boolean, duration = 0.9) {
     if (!animate || this.reducedMotion) {
       this.camAnim = null;
       this.camera.position.copy(pos);
@@ -696,7 +798,8 @@ export class MindmapEngine {
       fromTarget: this.controls.target.clone(),
       toTarget: target,
       t: 0,
-      duration: 0.9,
+      duration,
+      forNote: false,
     };
   }
 
@@ -723,6 +826,10 @@ export class MindmapEngine {
   }
 
   private makeGlow(colors: GlowColors): Glow {
+    return this.makeFrame((w, h, radius) => this.tex.glow(w, h, radius, ...colors));
+  }
+
+  private makeFrame(draw: Glow["draw"]): Glow {
     const mesh = new THREE.Mesh(
       this.unitPlane,
       new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide }),
@@ -730,7 +837,7 @@ export class MindmapEngine {
     mesh.visible = false;
     mesh.renderOrder = 5;
     mesh.userData.overlay = true;
-    return { mesh, texKey: null, key: null, colors };
+    return { mesh, texKey: null, key: null, draw };
   }
 
   private placeGlow(glow: Glow, key: string | null) {
@@ -745,7 +852,7 @@ export class MindmapEngine {
     }
     const { view, card } = found;
     const { w, h, kind } = card.node;
-    const ref = this.tex.glow(w, h, cornerRadius(kind), ...glow.colors);
+    const ref = glow.draw(w, h, cornerRadius(kind));
     if (glow.texKey) this.tex.release(glow.texKey);
     glow.texKey = ref.key;
     glow.mesh.material.map = ref.texture;
@@ -759,16 +866,51 @@ export class MindmapEngine {
 
   /** Umrandet die markierten Karten und jene, die der aufgespannte Rahmen gerade erfasst. */
   private placeMarks() {
-    const keys = new Set([...this.markedKeys, ...this.frameKeys]);
-    for (const [key, glow] of this.markGlows) {
+    this.placeGroup(this.markGlows, new Set([...this.markedKeys, ...this.frameKeys]), () => this.makeGlow(SELECTED_GLOW));
+  }
+
+  /** Umrandet, was zum gewählten Knoten und zum Knoten unter der Maus gehört: seine Spiegel bzw. das Original. */
+  private placePartners() {
+    const keys = new Set<string>();
+    if (!this.linkFrom) {
+      for (const key of [this.selectedKey, this.hoverKey]) {
+        const node = key ? this.findCard(key)?.card.node : undefined;
+        if (node) for (const partner of this.partnersOf(node)) keys.add(partner);
+      }
+    }
+    this.placeGroup(this.partnerGlows, keys, () => this.makeFrame((w, h, radius) => this.tex.ring(w, h, radius)));
+  }
+
+  private partnersOf(node: LayoutNode): string[] {
+    if (node.mirror) return this.visibleKeys(node.mirror.nodeId);
+    const links = node.nodeId === null ? undefined : this.graph.linksTo.get(node.nodeId);
+    return (links ?? []).flatMap((link) => {
+      const key = mirrorKey(link.id);
+      return this.findCard(key) ? [key] : this.visibleKeys(link.fromId);
+    });
+  }
+
+  /** Karte dieses Knotens oder, wenn er in einem zugeklappten Zweig liegt, die seines sichtbaren Vorfahren. */
+  private visibleKeys(nodeId: number): string[] {
+    const seen = new Set<number>();
+    for (let id: number | null = nodeId; id !== null && !seen.has(id); id = this.graph.byId.get(id)?.parentId ?? null) {
+      if (this.findCard(nodeKey(id))) return [nodeKey(id)];
+      seen.add(id);
+    }
+    return [];
+  }
+
+  /** Legt die Rahmen einer Gruppe um genau diese Karten. */
+  private placeGroup(group: Map<string, Glow>, keys: ReadonlySet<string>, make: () => Glow) {
+    for (const [key, glow] of group) {
       if (keys.has(key)) continue;
       this.placeGlow(glow, null);
       glow.mesh.material.dispose();
-      this.markGlows.delete(key);
+      group.delete(key);
     }
     for (const key of keys) {
-      const glow = this.markGlows.get(key) ?? this.makeGlow(SELECTED_GLOW);
-      this.markGlows.set(key, glow);
+      const glow = group.get(key) ?? make();
+      group.set(key, glow);
       this.placeGlow(glow, key);
     }
   }
@@ -800,6 +942,7 @@ export class MindmapEngine {
       this.highlightKey && this.highlightKey !== this.selectedKey ? this.highlightKey : null,
     );
     this.placeMarks();
+    this.placePartners();
     this.placeDrop();
     if (performance.now() < this.pulseUntil) this.placeGlow(this.glows.pulse, this.glows.pulse.key);
     this.applyEdgeHighlight();
@@ -826,16 +969,19 @@ export class MindmapEngine {
 
   /** Soll die Karte wegen der Suche abgedunkelt sein? Board-Karten, gewählte und markierte Knoten bleiben hell. */
   private dimTarget(node: LayoutNode) {
+    // Beim Verbinden treten Wurzeln und Spiegel zurück: Sie können kein Ziel sein.
+    if (this.linkFrom && node.nodeId === null) return 1;
     if (!this.searchKeys || node.kind === "root" || node.key === this.selectedKey) return 0;
-    return this.searchKeys.has(node.key) || this.markGlows.has(node.key) ? 0 : 1;
+    const key = node.mirror ? originKey(node.mirror.nodeId) : node.key;
+    return this.searchKeys.has(key) || this.markGlows.has(node.key) ? 0 : 1;
   }
 
   private applyOpacity(view: BoardView) {
     // Verbindungen und Lichtpunkte treten während der Suche zurück, damit die Treffer hervorstechen.
     const lines = 1 - 0.6 * this.searchFade;
     for (const m of view.fadeMaterials) {
-      const faded = m === view.edgeMaterial || m === view.particles?.material ? lines : 1;
-      m.opacity = ((m.userData.base as number | undefined) ?? 1) * view.opacity * faded;
+      const isLine = m === view.edgeMaterial || m === view.mirrorEdgeMaterial || m === view.particles?.material;
+      m.opacity = ((m.userData.base as number | undefined) ?? 1) * view.opacity * (isLine ? lines : 1);
     }
     for (const card of view.cards.values()) {
       const base = (card.mesh.material.userData.base as number | undefined) ?? 1;
@@ -879,19 +1025,30 @@ export class MindmapEngine {
   }
 
   private selectionOf(node: LayoutNode): MindSelection {
-    return node.kind === "root"
+    if (node.mirror) return { kind: "mirror", key: node.key, boardId: node.boardId, ...node.mirror };
+    return node.nodeId === null
       ? { kind: "root", boardId: node.boardId }
-      : { kind: "node", nodeId: node.nodeId!, boardId: node.boardId };
+      : { kind: "node", nodeId: node.nodeId, boardId: node.boardId };
+  }
+
+  /** Lässt sich der Knoten, von dem das Gummiband ausgeht, mit diesem verbinden? */
+  private isLinkTarget(node: LayoutNode) {
+    return node.nodeId !== null && node.key !== this.linkFrom;
   }
 
   /** marks: Ein Klick würde markieren, dann zählt die ganze Karte und nicht ihre Zeichen. */
   private setHover(card: CardView | null, action: CardAction | null = null, marks = this.markMode) {
-    if (marks) action = null;
+    // Beim Verbinden zählt ebenfalls die ganze Karte, nur Zu- und Aufklappen geht weiterhin.
+    if (this.linkFrom) {
+      if (action !== "fold") action = null;
+      this.setDropTarget(card && !action && this.isLinkTarget(card.node) ? card.node.key : null);
+    } else if (marks) action = null;
     const key = card?.node.key ?? null;
     if (key !== this.hoverKey) {
       const previous = this.hoverKey ? this.findCard(this.hoverKey) : null;
       if (previous) this.setCardHot(previous.view, previous.card, null);
       this.hoverKey = key;
+      this.placePartners();
       this.applyEdgeHighlight();
       this.callbacks.onHover(card ? this.selectionOf(card.node) : null);
     }
@@ -905,12 +1062,13 @@ export class MindmapEngine {
   }
 
   private cursorFor(node: LayoutNode | null, action: CardAction | null, marks: boolean) {
+    if (this.linkFrom) return action || (node && this.isLinkTarget(node)) ? "pointer" : "crosshair";
     if (marks) {
-      if (!node || node.kind === "root") return "crosshair";
+      if (!node || node.nodeId === null) return "crosshair";
       return this.markedKeys.has(node.key) ? "grab" : "pointer";
     }
     if (!node) return "";
-    return action || node.kind === "root" ? "pointer" : "grab";
+    return action || node.nodeId === null ? "pointer" : "grab";
   }
 
   /** Hebt ein Zeichen der Karte hervor (eigene Textur-Variante) oder nimmt die Hervorhebung zurück. */
@@ -964,9 +1122,10 @@ export class MindmapEngine {
     this.abortPress();
     const hit = this.pickHit(e.clientX, e.clientY);
     const node = hit?.card.node ?? null;
-    const marks = this.marksOn(e);
+    const linking = this.linkFrom !== null;
+    const marks = !linking && this.marksOn(e);
     // Auf einer Karte und beim Markieren übernimmt die Szene das Ziehen, nicht die Kamerasteuerung.
-    if (node || marks) {
+    if (!linking && (node || marks)) {
       this.holdCamera(e);
       this.renderer.domElement.setPointerCapture(e.pointerId);
     }
@@ -975,7 +1134,12 @@ export class MindmapEngine {
       action: hit?.action ?? null,
       marks,
       // Beim Markieren verschiebt nur eine schon markierte Karte, überall sonst beginnt ein Rahmen.
-      drag: marks && !(node && this.markedKeys.has(node.key)) ? "frame" : node && node.kind !== "root" ? "nodes" : null,
+      drag:
+        marks && !(node && this.markedKeys.has(node.key))
+          ? "frame"
+          : !linking && node && node.nodeId !== null
+            ? "nodes"
+            : null,
       x: e.clientX,
       y: e.clientY,
       pointerId: e.pointerId,
@@ -984,6 +1148,10 @@ export class MindmapEngine {
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    if (this.linkFrom && e.pointerType !== "touch") {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      this.linkPointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
     const p = this.pressed;
     if (!p) {
       if (e.pointerType === "touch") return;
@@ -1029,7 +1197,10 @@ export class MindmapEngine {
     }
     if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > DRAG_THRESHOLD) return;
     const node = p.key ? this.findCard(p.key)?.card.node : undefined;
-    if (p.marks) {
+    // Beim Verbinden bleibt ein Klick auf eine Karte, die kein Ziel sein kann, ohne Wirkung.
+    if (this.linkFrom && node && p.action !== "fold") {
+      if (this.isLinkTarget(node)) this.callbacks.onSelect(this.selectionOf(node));
+    } else if (p.marks) {
       if (node?.nodeId != null) this.callbacks.onMark(node.nodeId);
     } else if (node && p.action) this.callbacks.onCardAction(this.selectionOf(node), p.action);
     else this.callbacks.onSelect(node ? this.selectionOf(node) : null);
@@ -1125,7 +1296,7 @@ export class MindmapEngine {
       const top = view.group.position.y + height / 2;
       const nodes = view.layout.nodes.filter(
         (n) =>
-          n.kind !== "root" &&
+          n.nodeId !== null &&
           left + n.x < maxX &&
           left + n.x + n.w > minX &&
           top - n.y > minY &&
@@ -1143,10 +1314,12 @@ export class MindmapEngine {
     if (this.pressed?.pointerId === e.pointerId) this.abortPress();
   };
   private onPointerLeave = () => {
+    this.linkPointer = null;
     if (!this.pressed) this.setHover(null);
   };
 
   private onDoubleClick = (e: MouseEvent) => {
+    if (this.linkFrom) return;
     const hit = this.pickHit(e.clientX, e.clientY);
     // Beim Markieren zählen die beiden Klicks einzeln.
     if (hit && this.marksOn(e)) return;
@@ -1183,7 +1356,10 @@ export class MindmapEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.highlightEdgeMaterial.resolution.set(w, h);
-    for (const v of this.views.values()) v.edgeMaterial.resolution.set(w, h);
+    for (const v of this.views.values()) {
+      v.edgeMaterial.resolution.set(w, h);
+      v.mirrorEdgeMaterial.resolution.set(w, h);
+    }
     if (this.needsFit || this.autoFit) this.fitView(false);
   }
 
@@ -1205,25 +1381,111 @@ export class MindmapEngine {
     col.needsUpdate = true;
   }
 
-  private updateOverlay() {
+  /** Wo eine Karte gerade auf der Bühne liegt, in Pixeln. */
+  private boxOf(card: CardView): Box {
+    const corner = (x: number, y: number) => {
+      const p = card.mesh.localToWorld(new THREE.Vector3(x, y, 0)).project(this.camera);
+      return { x: ((p.x + 1) / 2) * this.width, y: ((1 - p.y) / 2) * this.height };
+    };
+    const { x, y } = corner(-0.5, 0.5);
+    const end = corner(0.5, -0.5);
+    return { x, y, w: end.x - x, h: end.y - y };
+  }
+
+  private updateOverlays() {
+    const found = this.selectedKey ? this.findCard(this.selectedKey) : null;
+    const card = found ? this.boxOf(found.card) : null;
+    this.placeToolbar(card, this.placeNote(card));
+  }
+
+  /** Die Leiste liegt mitten über der Karte, ohne Platz dort darunter. Der Zettel geht vor: Verdeckt sie ihn, bleibt sie weg. */
+  private placeToolbar(card: Box | null, note: Box | null) {
     const el = this.overlayEl;
     if (!el) return;
-    const found = this.selectedKey ? this.findCard(this.selectedKey) : null;
-    if (!found || !this.width) {
+    const inner = el.firstElementChild;
+    if (!card || !(inner instanceof HTMLElement)) {
       el.style.visibility = "hidden";
       return;
     }
-    const p = found.card.mesh.localToWorld(new THREE.Vector3(0, 0.5, 0)).project(this.camera);
-    const x = ((p.x + 1) / 2) * this.width;
-    const y = ((1 - p.y) / 2) * this.height;
-    const inside = p.z < 1 && x > -40 && x < this.width + 40 && y > -40 && y < this.height + 40;
-    el.style.visibility = inside ? "visible" : "hidden";
-    // Die Leiste ist über der Karte zentriert; am Rand seitlich so verschieben, dass sie ganz sichtbar bleibt.
-    const inner = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : null;
-    const half = inner ? inner.offsetWidth / 2 : 0;
-    const margin = 8;
-    const cx = half > 0 ? Math.max(half + margin, Math.min(this.width - half - margin, x)) : x;
-    el.style.transform = `translate3d(${Math.round(cx)}px, ${Math.round(y)}px, 0)`;
+    const { offsetWidth: w, offsetHeight: h } = inner;
+    const center = card.x + card.w / 2;
+    const x = clamp(center - w / 2, STAGE_MARGIN, Math.max(STAGE_MARGIN, this.width - w - STAGE_MARGIN));
+    const above = card.y - TOOLBAR_GAP - h;
+    const noRoom = above < STAGE_MARGIN;
+    const y = noRoom ? Math.min(card.y + card.h + TOOLBAR_GAP, this.height - h - STAGE_MARGIN) : above;
+    const inside = center > -40 && center < this.width + 40 && card.y + card.h > -40 && card.y < this.height + 40;
+    const covers = note !== null && x < note.x + note.w && x + w > note.x && y < note.y + note.h && y + h > note.y;
+    el.style.visibility = inside && !covers ? "visible" : "hidden";
+    el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+  }
+
+  /** Der Zettel liegt unter der Karte, ohne Platz dort daneben und zuletzt unten auf der Bühne. */
+  private placeNote(card: Box | null): Box | null {
+    const el = this.noteEl;
+    const inner = el?.firstElementChild;
+    if (!el || !card || !(inner instanceof HTMLElement)) {
+      if (el) el.style.visibility = "hidden";
+      this.noteShown = false;
+      return null;
+    }
+    const { offsetWidth: w, offsetHeight: h } = inner;
+    if (!this.noteShown) {
+      // Gezeigt wird er ab dem nächsten Bild: Dann steht fest, ob die Kamera ihm Platz macht.
+      this.noteShown = true;
+      this.makeRoom(card, h);
+      return null;
+    }
+    const center = card.x + card.w / 2;
+    const below = card.y + card.h + NOTE_GAP;
+    const fits = this.camAnim?.forNote || (below > 40 && below + h < this.height - 6);
+    const right = card.x + card.w + NOTE_GAP;
+    const left = card.x - NOTE_GAP - w;
+    const maxX = Math.max(STAGE_MARGIN, this.width - w - STAGE_MARGIN);
+    const maxY = Math.max(STAGE_MARGIN, this.height - h - STAGE_MARGIN);
+    let x = clamp(center - w / 2, STAGE_MARGIN, maxX);
+    let y = fits ? below : maxY;
+    if (!fits && (right < maxX || left > STAGE_MARGIN)) {
+      x = right < maxX ? right : left;
+      y = clamp(card.y - 40, STAGE_MARGIN, maxY);
+    }
+    el.style.visibility = "visible";
+    el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    // Der Pfeil zeigt auf die Karte, aber nur von unten.
+    el.toggleAttribute("data-below", fits);
+    el.style.setProperty("--arrow", `${Math.round(clamp(center - x, 24, w - 24))}px`);
+    return { x, y, w, h };
+  }
+
+  /** Der Zettel hat unter der Karte keinen Platz: Kamera nachführen, wenn möglich mit Platz für die Leiste darüber. */
+  private makeRoom(card: Box, noteHeight: number) {
+    const missing = card.y + card.h + NOTE_GAP + noteHeight + 12 - this.height;
+    const highest = this.height - 12 - noteHeight - NOTE_GAP - card.h;
+    const toolbar = this.overlayEl?.firstElementChild instanceof HTMLElement ? this.overlayEl.firstElementChild.offsetHeight : 0;
+    const top = clamp(toolbar + TOOLBAR_GAP + STAGE_MARGIN, STAGE_MARGIN, Math.max(STAGE_MARGIN, highest));
+    const shift = Math.min(missing, card.y - top);
+    if (shift <= 0) return;
+    // Karten liegen auf der Höhe z = 1.
+    const visibleHeight = 2 * (this.camera.position.z - 1) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const move = new THREE.Vector3(0, (-shift / this.height) * visibleHeight, 0);
+    this.autoFit = false;
+    this.animateCamera(this.camera.position.clone().add(move), this.controls.target.clone().add(move), true, 0.4);
+    if (this.camAnim) this.camAnim.forNote = true;
+  }
+
+  /** Gummiband beim Verbinden: von der Karte zum Mauszeiger bzw. zum Ziel darunter. */
+  private updateBand() {
+    const { svg, line, tip } = this.band;
+    const source = this.linkFrom ? this.findCard(this.linkFrom) : null;
+    const target = this.dropKey ? this.findCard(this.dropKey) : null;
+    const from = source && this.linkPointer ? this.boxOf(source.card) : null;
+    const to = target ? this.boxOf(target.card) : { ...(this.linkPointer ?? { x: 0, y: 0 }), w: 0, h: 0 };
+    const onSource = from && to.x > from.x && to.x < from.x + from.w && to.y > from.y && to.y < from.y + from.h;
+    const visible = from !== null && !onSource;
+    svg.style.display = visible ? "" : "none";
+    if (!visible) return;
+    const paths = bandPaths(from, to);
+    line.setAttribute("d", paths.line);
+    tip.setAttribute("d", paths.tip);
   }
 
   private tick = (now: number) => {
@@ -1274,7 +1536,8 @@ export class MindmapEngine {
     }
     this.controls.update();
     this.scene.updateMatrixWorld();
-    this.updateOverlay();
+    this.updateOverlays();
+    this.updateBand();
     this.renderer.render(this.scene, this.camera);
     this.hasRendered = true;
   };
