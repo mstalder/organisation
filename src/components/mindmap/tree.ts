@@ -1,6 +1,7 @@
 import type { MindNode, NodeMove } from "@/lib/types";
 
-// Reihenfolge und Zweige der Mindmap-Knoten, dazu das Verschieben von einem oder mehreren Knoten (ohne React und three.js).
+// Reihenfolge und Zweige der Mindmap-Knoten, dazu das Verschieben und Kopieren von einem oder mehreren Knoten (ohne React
+// und three.js).
 // Die move…-Funktionen ändern nichts, sie liefern die neuen Stellen. Eine leere Liste heisst: geht dort nicht oder
 // ändert nichts. Alle Knoten in ids gehören zur selben Mindmap.
 
@@ -164,4 +165,60 @@ export function withMoves(nodes: MindNode[], moves: readonly NodeMove[]): MindNo
     const move = byId.get(n.id);
     return move ? { ...n, ...move } : n;
   });
+}
+
+/** Kopie eines Knotens. under: Stelle seines Elternknotens in derselben Liste, null bei den obersten. */
+export interface NodeCopy {
+  /** Das Original. */
+  id: number;
+  under: number | null;
+  title: string;
+}
+
+/** Kopiert die Knoten mit allem, was darunter hängt: Eltern vor ihren Unterknoten, Geschwister in ihrer Reihenfolge. */
+export function copyBranches(nodes: MindNode[], ids: readonly number[]): NodeCopy[] {
+  const out: NodeCopy[] = [];
+  const add = (node: MindNode, under: number | null) => {
+    const index = out.push({ id: node.id, under, title: node.title }) - 1;
+    for (const child of siblingsOf(nodes, node.boardId, node.id)) add(child, index);
+  };
+  for (const top of branchTops(indexById(nodes), ids)) add(top, null);
+  return out;
+}
+
+/**
+ * Die Kopien als neue Knoten mit den IDs aus ids. Die obersten kommen unter parentId (null: direkt ans Board), gleich
+ * nach dem Unterknoten afterId oder ohne diesen zuunterst.
+ */
+export function placeCopies(
+  nodes: MindNode[],
+  copies: readonly NodeCopy[],
+  ids: readonly number[],
+  { boardId, parentId, afterId }: { boardId: number; parentId: number | null; afterId?: number },
+): MindNode[] {
+  const siblings = siblingsOf(nodes, boardId, parentId);
+  const index = afterId === undefined ? siblings.length : siblings.findIndex((n) => n.id === afterId) + 1;
+  const prev = siblings[index - 1]?.position ?? 0;
+  const next = siblings[index]?.position;
+  const tops = copies.filter((c) => c.under === null).length;
+  const gap = next === undefined ? 1 : (next - prev) / (tops + 1);
+  let top = 0;
+  return copies.map(({ under, title }, i) => ({
+    id: ids[i],
+    boardId,
+    parentId: under === null ? parentId : ids[under],
+    title,
+    position: under === null ? prev + gap * ++top : i,
+  }));
+}
+
+/** Die Kopien als Text: eine Zeile pro Knoten, Unterknoten mit «- » eingerückt. */
+export function copiesAsText(copies: readonly NodeCopy[]): string {
+  const depths: number[] = [];
+  const lines = copies.map(({ under, title }) => {
+    const depth = under === null ? 0 : depths[under] + 1;
+    depths.push(depth);
+    return depth === 0 ? title : `${"  ".repeat(depth - 1)}- ${title}`;
+  });
+  return lines.join("\n");
 }

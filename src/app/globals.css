@@ -1038,9 +1038,29 @@ html[data-resizing="column"] * {
   font-weight: 500;
   white-space: nowrap;
 }
-@container (max-width: 430px) {
+@container (max-width: 590px) {
   .mark-hint {
     display: none;
+  }
+}
+@container (max-width: 380px) {
+  .mark-opt {
+    display: none;
+  }
+}
+@container (max-width: 310px) {
+  .mark-icon,
+  .mark-bar .tb-sep {
+    display: none;
+  }
+}
+/* Handy mit 320 px Breite */
+@container (max-width: 225px) {
+  .mark-bar {
+    padding-left: 8px;
+  }
+  .stage .mark-bar button.tb {
+    padding: 0 6px;
   }
 }
 /* Rahmen, der mehrere Knoten markiert (Position und Grösse setzt die Mindmap-Szene) */

@@ -57,6 +57,16 @@ export interface NodeMove {
 }
 
 /**
+ * Einer von mehreren Knoten, die zusammen angelegt werden (Kopien). `under` ist die Stelle seines Elternknotens in
+ * derselben Liste, null bei den obersten.
+ */
+export interface NewNode {
+  under: number | null;
+  title: string;
+  position: number;
+}
+
+/**
  * Verbindung zweier Knoten: Unter `fromId` steht `toId` als Spiegelknoten. Die beiden dürfen zu verschiedenen Boards
  * gehören. Jedes Paar gibt es höchstens einmal, egal in welcher Richtung.
  */

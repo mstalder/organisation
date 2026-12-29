@@ -7,6 +7,7 @@ import {
   type Board,
   type ChecklistItem,
   type MindNode,
+  type NewNode,
   type NodeLink,
   type NodeMove,
   type Role,
@@ -189,6 +190,39 @@ export async function createNode(input: { boardId: number; parentId: number | nu
   );
   if (!rows[0]) throw new HttpError(400, "Der übergeordnete Knoten gehört nicht zu diesem Board.");
   return rows[0].item;
+}
+
+/** Legt mehrere Knoten samt Unterknoten in einem Schritt an und liefert ihre IDs in der Reihenfolge der Liste. */
+export async function createNodes(input: {
+  boardId: number;
+  parentId: number | null;
+  nodes: NewNode[];
+}): Promise<number[]> {
+  // Die IDs stehen vor dem Einfügen fest, damit die Unterknoten ihren neuen Elternknoten kennen.
+  const { rows } = await query<{ ids: number[] | null }>(
+    `WITH entry AS (
+       SELECT nextval(pg_get_serial_sequence('nodes', 'id'))::int AS id, e.*
+         FROM unnest($3::int[], $4::text[], $5::float8[]) WITH ORDINALITY AS e(under, title, position, nr)
+        WHERE $2::int IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2::int AND board_id = $1::int)
+     ),
+     n AS (
+       INSERT INTO nodes (id, board_id, parent_id, title, position) OVERRIDING SYSTEM VALUE
+       SELECT e.id, $1::int, coalesce(parent.id, $2::int), e.title, e.position
+         FROM entry e LEFT JOIN entry parent ON parent.nr = e.under + 1
+       RETURNING 1
+     ),
+     touch AS (UPDATE boards SET updated_at = now() WHERE id = $1::int AND EXISTS (SELECT 1 FROM n))
+     SELECT json_agg(id ORDER BY nr) AS ids FROM entry`,
+    [
+      input.boardId,
+      input.parentId,
+      input.nodes.map((n) => n.under),
+      input.nodes.map((n) => n.title),
+      input.nodes.map((n) => n.position),
+    ],
+  );
+  if (!rows[0].ids) throw new HttpError(400, "Der übergeordnete Knoten gehört nicht zu diesem Board.");
+  return rows[0].ids;
 }
 
 export async function updateNode(

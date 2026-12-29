@@ -119,6 +119,8 @@ const DRAG_THRESHOLD = 6;
 const STAGE_MARGIN = 8;
 const TOOLBAR_GAP = 10;
 const NOTE_GAP = 14;
+/** So viel Platz bleibt neben einer Karte, zu der die Ansicht nachrückt. */
+const PAN_MARGIN = 24;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
@@ -428,6 +430,31 @@ export class MindmapEngine {
   /** Fliegt zum Spiegelknoten dieser Verbindung. */
   focusMirror(linkId: number) {
     this.focusKey(mirrorKey(linkId));
+  }
+
+  /** Schiebt die Ansicht gerade so weit, dass der Knoten ganz zu sehen ist. Der Zoom bleibt. */
+  panTo(nodeId: number) {
+    const found = this.findCard(nodeKey(nodeId));
+    if (!found || !this.width || !this.height) return;
+    const { view, card } = found;
+    const at = card.mesh.position.clone().add(view.content.position).add(view.targetPos);
+    // Fliegt die Kamera gerade, zählt, wo sie ankommt.
+    const camera = this.camAnim?.toPos ?? this.camera.position;
+    const target = this.camAnim?.toTarget ?? this.controls.target;
+    const halfHeight = (camera.z - at.z) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const margin = (PAN_MARGIN / this.height) * 2 * halfHeight;
+    const missing = (where: number, from: number, half: number, size: number) => {
+      const reach = Math.max(0, half - size / 2 - margin);
+      return where - clamp(where, from - reach, from + reach);
+    };
+    const move = new THREE.Vector3(
+      missing(at.x, camera.x, halfHeight * this.camera.aspect, card.node.w),
+      missing(at.y, camera.y, halfHeight, card.node.h),
+      0,
+    );
+    if (move.lengthSq() === 0) return;
+    this.autoFit = false;
+    this.animateCamera(camera.clone().add(move), target.clone().add(move), true, 0.5);
   }
 
   fitView(animate = true) {
@@ -1120,6 +1147,9 @@ export class MindmapEngine {
     }
     // Falls das Loslassen verloren ging (z. B. beim Wechsel in eine andere App).
     this.abortPress();
+    // Auf der Bühne lässt sich kein Text markieren, darum hebt der Browser hier auch keine alte Auswahl auf.
+    const text = window.getSelection();
+    if (text && !text.isCollapsed) text.removeAllRanges();
     const hit = this.pickHit(e.clientX, e.clientY);
     const node = hit?.card.node ?? null;
     const linking = this.linkFrom !== null;

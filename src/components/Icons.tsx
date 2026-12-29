@@ -116,6 +116,15 @@ export const CopyIcon = (p: IconProps) => (
   </svg>
 );
 
+export const PasteIcon = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M8.5 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-1.5" />
+    <rect x="8.5" y="3" width="7" height="4" rx="1.2" />
+    <path d="M12 10.5v6.5" />
+    <path d="M9.3 14.5L12 17.2l2.7-2.7" />
+  </svg>
+);
+
 export const RefreshIcon = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5" />

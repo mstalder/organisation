@@ -1,10 +1,12 @@
 "use client";
 
-import { ArrowDownIcon, ArrowUpIcon, CloseIcon, MarkIcon } from "./Icons";
+import { ArrowDownIcon, ArrowUpIcon, CloseIcon, CopyIcon, MarkIcon } from "./Icons";
 
 interface Props {
   /** So viele Knoten sind markiert. */
   count: number;
+  /** Alle samt ihren Unterknoten kopieren. */
+  onCopy(): void;
   canMoveUp: boolean;
   canMoveDown: boolean;
   /** Alle unter ihren Geschwistern eins nach oben (-1) bzw. nach unten (1) schieben. */
@@ -13,7 +15,7 @@ interface Props {
 }
 
 /** Leiste unten in der Mindmap, solange mehrere Knoten markiert werden. */
-export default function MarkBar({ count, canMoveUp, canMoveDown, onMove, onClose }: Props) {
+export default function MarkBar({ count, onCopy, canMoveUp, canMoveDown, onMove, onClose }: Props) {
   return (
     <div className="mark-bar" role="toolbar" aria-label="Markierte Knoten">
       <MarkIcon size={16} className="mark-icon" />
@@ -22,6 +24,10 @@ export default function MarkBar({ count, canMoveUp, canMoveDown, onMove, onClose
         <>
           <span className="mark-hint">zum Verschieben einen davon ziehen</span>
           <span className="tb-sep" />
+          <button type="button" className="tb" onClick={onCopy} aria-label="Markierte kopieren" title="Mit Unterknoten kopieren (⌘/Strg+C)">
+            <CopyIcon size={14} />
+            <span className="mark-opt">Kopieren</span>
+          </button>
           <button
             type="button"
             className="tb"

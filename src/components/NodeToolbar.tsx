@@ -12,6 +12,8 @@ import {
   ChevronRightIcon,
   CloseIcon,
   ConnectIcon,
+  CopyIcon,
+  PasteIcon,
   PencilIcon,
   PlusIcon,
   SummaryIcon,
@@ -34,6 +36,11 @@ interface Props {
   /** Übergeordneter Task, in dessen Checkliste sich der Knoten eintragen lässt (null: keiner). */
   checklist: { taskTitle: string; state: ChecklistState } | null;
   initialMode: ToolbarMode;
+  /** Was zum Einfügen bereitliegt: «Titel» bzw. «3 Knoten» (null: nichts). */
+  copied: string | null;
+  /** Den Knoten samt Unterknoten kopieren. */
+  onCopy(): void;
+  onPaste(): void;
   onAddChild(title: string): void;
   onRename(title: string): void;
   /** withTasks: verknüpfte Tasks mitlöschen, statt nur ihre Verknüpfung zu lösen. */
@@ -186,6 +193,12 @@ export default function NodeToolbar(props: Props) {
             <PlusIcon size={14} />
             Knoten
           </button>
+          {props.copied !== null && (
+            <button type="button" className="tb" onClick={props.onPaste} title={`${props.copied} hier einfügen (⌘/Strg+V)`}>
+              <PasteIcon size={14} />
+              Einfügen
+            </button>
+          )}
           {props.kind === "root" ? (
             <button type="button" className="tb" onClick={props.onEditBoard}>
               <PencilIcon size={14} />
@@ -196,6 +209,15 @@ export default function NodeToolbar(props: Props) {
               <button type="button" className="tb" onClick={() => open("rename")} title="Umbenennen (Enter)">
                 <PencilIcon size={14} />
                 <span className="tb-opt">Umbenennen</span>
+              </button>
+              <button
+                type="button"
+                className="tb"
+                onClick={props.onCopy}
+                title={`${props.descendants > 0 ? "Mit Unterknoten kopieren" : "Kopieren"} (⌘/Strg+C)`}
+              >
+                <CopyIcon size={14} />
+                <span className="tb-opt">Kopieren</span>
               </button>
               {props.hasTask ? (
                 <button type="button" className="tb" onClick={props.onOpenTask}>

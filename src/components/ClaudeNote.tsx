@@ -104,7 +104,7 @@ export default function ClaudeNote({ input, draft, onEdit, onReset, onMessage, o
         )}
         <button type="button" className="tb primary" onClick={copy} disabled={!text.trim()}>
           <CopyIcon size={14} />
-          {copied ? "Kopiert" : "Kopieren"}
+          {copied ? "Kopiert" : "Text kopieren"}
         </button>
       </footer>
     </section>

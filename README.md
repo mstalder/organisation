@@ -125,6 +125,16 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Neuer Knoten:** «+» auf einer Knotenkarte legt einen Unterknoten an. Das «+» unten links oder die Taste N legen ihn
   unter dem gewählten Knoten an, ohne Auswahl direkt am Board.
   Cmd+T geht nicht, weil der Browser diesen Shortcut für neue Tabs reserviert.
+- **Knoten kopieren:** «Kopieren» in der Knotenleiste oder Cmd/Strg+C kopiert den gewählten Knoten mit allen
+  Unterknoten. Danach das Ziel anklicken, auch auf einem anderen Board, und «Einfügen» oder Cmd/Strg+V.
+  - Die Kopie kommt zuunterst unter das Ziel. Ist noch das Original gewählt, kommt sie gleich danach: So verdoppelt
+    Cmd/Strg+C, Cmd/Strg+V einen Knoten. Ohne Auswahl hängt sie direkt am Board.
+  - Danach ist die Kopie gewählt: Enter benennt sie um, nochmals einfügen legt die nächste daneben.
+    «Rückgängig» in der Meldung nimmt sie wieder weg.
+  - Mehrere markierte Knoten lassen sich zusammen kopieren, mit «Kopieren» in der Leiste unten oder Cmd/Strg+C.
+  - Tasks und Verbindungen bleiben beim Original.
+  - Kopiert bleibt etwas bis zum nächsten Kopieren oder bis die Seite neu lädt, auch wenn das Original inzwischen
+    gelöscht ist. In anderen Programmen fügt Cmd/Strg+V den Zweig als Text ein (nicht aus dem Portal).
 - **Umbenennen:** Ist der Knoten mit einem Task verknüpft, bekommt der Task denselben Namen. Umgekehrt genauso:
   Wer den Task in den Details umbenennt (Titel anklicken oder Stift daneben), benennt auch den Knoten um.
 - **Reihenfolge:** Knoten unter demselben Elternknoten lassen sich umsortieren: an den Rand eines anderen Knotens
@@ -143,8 +153,8 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   - Verbinden geht auch über Boards hinweg. Die Verbindung sieht nur, wer beide Boards sieht. Zwei Knoten lassen sich
     nur einmal verbinden, egal in welcher Richtung.
 - **Claude-Input:** Hat ein Knoten Unterknoten, macht die App daraus einen Auftrag für eine Korrektur mit Claude.
-  «Claude-Input» in der Knotenleiste zeigt den Text auf einem Zettel unter dem Knoten: bei Bedarf anpassen, «Kopieren»
-  und in Claude einfügen. Die App selbst schickt nichts an Claude.
+  «Claude-Input» in der Knotenleiste zeigt den Text auf einem Zettel unter dem Knoten: bei Bedarf anpassen,
+  «Text kopieren» und in Claude einfügen. Die App selbst schickt nichts an Claude.
   - Jeder Unterknoten ist ein Punkt, mit Beschreibung und offenen Checklistenpunkten seines Tasks. Erledigte (Task
     erledigt oder in der Checkliste abgehakt) fehlen, ausser alle sind erledigt. Spiegelknoten fehlen immer.
   - Ändern sich die Unterknoten, ändert sich der Text mit. Einen von Hand angepassten lässt die App stehen und weist
@@ -168,9 +178,10 @@ Weitere Befehle: `npm run build`, `npm run lint`.
 - **Zuständig:** Tasks aus der Mindmap («Als Task» oder Knoten ins Board ziehen) gehören der angemeldeten Person.
   In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
-- **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Alt+↑/↓ verschieben, Entf löschen,
-  Esc Auswahl aufheben. Bei mehreren markierten Knoten: Alt+↑/↓ und Esc. Bei einem Spiegelknoten: Enter/F2 zum Original,
-  Tab Unterknoten des Originals anlegen, Entf Verbindung lösen
+- **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Cmd/Strg+C kopieren,
+  Cmd/Strg+V einfügen, Alt+↑/↓ verschieben, Entf löschen, Esc Auswahl aufheben. Bei mehreren markierten Knoten:
+  Cmd/Strg+C, Alt+↑/↓ und Esc. Bei einem Spiegelknoten: Enter/F2 zum Original, Tab Unterknoten des Originals anlegen,
+  Cmd/Strg+C und V wie beim Original, Entf Verbindung lösen
 
 Änderungen der anderen erscheinen,
 sobald das Fenster wieder in den Vordergrund kommt. Es gibt kein Dauer-Polling, damit Neon im Leerlauf schlafen kann.
@@ -197,7 +208,7 @@ src/
     AccountDialog.tsx        Passwort ändern; für Admins Benutzer anlegen und letzte Logins
     mindmap/engine.ts        Three.js-Szene (Ebenen, Karten, Kanten, Picking, Kamera)
     mindmap/layout.ts        Baum-Layout einer Mindmap
-    mindmap/tree.ts          Zweige, Reihenfolge und Verschieben von einem oder mehreren Knoten
+    mindmap/tree.ts          Zweige, Reihenfolge, Verschieben und Kopieren von einem oder mehreren Knoten
     mindmap/band.ts          Gummiband beim Verbinden
     mindmap/textures.ts      Karten und Ebenen als Canvas-Texturen
   lib/

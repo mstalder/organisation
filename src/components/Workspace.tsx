@@ -67,7 +67,18 @@ import {
   type MindSelection,
   type MirrorSelection,
 } from "./mindmap/keys";
-import { descendantIds, moveBeside, moveByOne, moveInto, visibleInOrder, withMoves } from "./mindmap/tree";
+import {
+  copiesAsText,
+  copyBranches,
+  descendantIds,
+  moveBeside,
+  moveByOne,
+  moveInto,
+  placeCopies,
+  visibleInOrder,
+  withMoves,
+  type NodeCopy,
+} from "./mindmap/tree";
 import MirrorBar from "./MirrorBar";
 import NodeToolbar, { type ToolbarMode } from "./NodeToolbar";
 import SearchField, { type SearchResult } from "./SearchField";
@@ -136,8 +147,10 @@ function renameLinkedNode(s: AppState, taskId: number, patch: TaskPatchBody): Mi
 }
 
 // Temporäre (negative) IDs nach dem Anlegen lokal durch die echten ersetzen.
-function remapIds(ids: readonly number[], from: number, to: number): readonly number[] {
-  return ids.includes(from) ? ids.map((id) => (id === from ? to : id)) : ids;
+type NewIds = ReadonlyMap<number, number>;
+
+function remapIds(ids: readonly number[], newIds: NewIds): readonly number[] {
+  return ids.some((id) => newIds.has(id)) ? ids.map((id) => newIds.get(id) ?? id) : ids;
 }
 
 function remapTask(s: AppState, from: number, to: number): AppState {
@@ -145,21 +158,20 @@ function remapTask(s: AppState, from: number, to: number): AppState {
   return { ...s, tasks: s.tasks.map((t) => (t.id === from ? { ...t, id: to } : t)) };
 }
 
-function remapNode(s: AppState, from: number, to: number): AppState {
-  if (!s.nodes.some((n) => n.id === from)) return s;
+function remapNodes(s: AppState, newIds: NewIds): AppState {
+  if (!s.nodes.some((n) => newIds.has(n.id))) return s;
+  const now = (id: number) => newIds.get(id) ?? id;
   return {
     ...s,
     nodes: s.nodes.map((n) =>
-      n.id === from || n.parentId === from
-        ? { ...n, id: n.id === from ? to : n.id, parentId: n.parentId === from ? to : n.parentId }
+      newIds.has(n.id) || (n.parentId !== null && newIds.has(n.parentId))
+        ? { ...n, id: now(n.id), parentId: n.parentId === null ? null : now(n.parentId) }
         : n,
     ),
     links: s.links.map((l) =>
-      l.fromId === from || l.toId === from
-        ? { ...l, fromId: l.fromId === from ? to : l.fromId, toId: l.toId === from ? to : l.toId }
-        : l,
+      newIds.has(l.fromId) || newIds.has(l.toId) ? { ...l, fromId: now(l.fromId), toId: now(l.toId) } : l,
     ),
-    tasks: s.tasks.map((t) => (t.nodeId === from ? { ...t, nodeId: to } : t)),
+    tasks: s.tasks.map((t) => (t.nodeId !== null && newIds.has(t.nodeId) ? { ...t, nodeId: now(t.nodeId) } : t)),
   };
 }
 
@@ -210,6 +222,19 @@ function droppedTasksMessage(created: number, moved: number, column: string) {
   if (moved === 0) return `${plural(created, "Task", "Tasks")} in ${column} angelegt`;
   if (created === 0) return `${plural(moved, "Task", "Tasks")} → ${column}`;
   return `${plural(created, "Task", "Tasks")} in ${column} angelegt, ${plural(moved, "Task", "Tasks")} dorthin verschoben`;
+}
+
+/** Kopierte Knoten samt Unterknoten. Sie hängen nicht mehr am Original: Auch wenn es gelöscht ist, lassen sie sich einfügen. */
+interface CopiedNodes {
+  copies: NodeCopy[];
+  /** Die Originale und ihre schon eingefügten Kopien. Ist einer davon gewählt, kommt die nächste Kopie daneben statt darunter. */
+  twins: readonly number[];
+}
+
+/** Was kopiert ist: «Titel» bzw. «3 Knoten». */
+function copiedName(copies: readonly NodeCopy[]) {
+  const tops = copies.filter((c) => c.under === null);
+  return tops.length === 1 ? `«${clip(tops[0].title)}»` : `${tops.length} Knoten`;
 }
 
 function deletedNodeMessage(title: string, linked: Task[], withTasks: boolean) {
@@ -390,6 +415,10 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [noteNodeId, setNoteNodeId] = useState<number | null>(null);
   /** Von Hand geänderte Texte der Zettel, je Knoten. Sie bleiben, solange die Seite offen ist. */
   const [noteDrafts, setNoteDrafts] = useState<ReadonlyMap<number, NoteDraft | undefined>>(new Map());
+  /** Zum Einfügen bereit, bis etwas anderes kopiert wird oder die Seite neu lädt. */
+  const [copied, setCopied] = useState<CopiedNodes | null>(null);
+  /** Zuletzt eingefügter Knoten: Die Ansicht rückt nach, falls er ausserhalb liegt. */
+  const [pastedId, setPastedId] = useState<number | null>(null);
   const [hoverMind, setHoverMind] = useState<MindSelection | null>(null);
   const [hoverTaskId, setHoverTaskId] = useState<number | null>(null);
   const [flashTaskIds, setFlashTaskIds] = useState<readonly number[]>([]);
@@ -431,6 +460,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   /** Knoten, die Alt+↑/↓ und die Pfeile der Leisten verschieben: alle markierten oder der gewählte. */
   const stepIds =
     marked.length > 0 ? marked.map((n) => n.id) : activeSelection?.kind === "node" ? [activeSelection.nodeId] : [];
+  /** Knoten, die sich kopieren lassen: dieselben, bei einem Spiegel das Original. */
+  const copyIds = activeSelection?.kind === "mirror" ? [activeSelection.nodeId] : stepIds;
 
   // Verknüpfung sichtbar machen: Karte ↔ Knoten.
   const hoverTask = hoverTaskId !== null ? taskById.get(hoverTaskId) : undefined;
@@ -449,6 +480,10 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const dialogBoard = boardDialog?.boardId != null ? (boardById.get(boardDialog.boardId) ?? null) : null;
 
   useEffect(() => () => window.clearTimeout(flashTimer.current), []);
+
+  useEffect(() => {
+    if (pastedId !== null) mindRef.current?.panTo(pastedId);
+  }, [pastedId]);
 
   const dragging = drag !== null;
   useEffect(() => {
@@ -475,9 +510,10 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
 
   const openToolbar = (nextMode: ToolbarMode) => setToolbar((t) => ({ mode: nextMode, key: t.key + 1 }));
 
-  /** Wählt eine Karte (null: nichts), beendet Markieren und Verbinden und schliesst den Zettel. */
+  /** Wählt eine Karte (null: nichts) mit frischer Leiste, beendet Markieren und Verbinden und schliesst den Zettel. */
   const select = (sel: MindSelection | null) => {
     setSelected(sel);
+    openToolbar("menu");
     setMarkedIds((ids) => (ids.length > 0 ? [] : ids));
     setMarkMode(false);
     setLinkFrom(null);
@@ -511,20 +547,25 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   };
 
   const adoptTask = useStableCallback((from: number, to: number) => {
+    const newIds: NewIds = new Map([[from, to]]);
     setLocal((s) => remapTask(s, from, to));
     setDrawer((d) => (d && d.taskId === from ? { ...d, taskId: to } : d));
-    setFlashTaskIds((ids) => remapIds(ids, from, to));
-    setPinnedTaskIds((ids) => remapIds(ids, from, to));
+    setFlashTaskIds((ids) => remapIds(ids, newIds));
+    setPinnedTaskIds((ids) => remapIds(ids, newIds));
   });
 
-  const adoptNode = useStableCallback((from: number, to: number) => {
-    setLocal((s) => remapNode(s, from, to));
-    if (collapsedIds.includes(from)) setCollapsedIds(collapsedIds.map((id) => (id === from ? to : id)));
-    setSelected((sel) => (sel && sel.kind !== "root" && sel.nodeId === from ? { ...sel, nodeId: to } : sel));
-    setMarkedIds((ids) => remapIds(ids, from, to));
-    setLinkFrom((id) => (id === from ? to : id));
+  const adoptNodes = useStableCallback((newIds: NewIds) => {
+    const now = (id: number) => newIds.get(id) ?? id;
+    setLocal((s) => remapNodes(s, newIds));
+    if (collapsedIds.some((id) => newIds.has(id))) setCollapsedIds(collapsedIds.map(now));
+    setSelected((sel) => (sel && sel.kind !== "root" && newIds.has(sel.nodeId) ? { ...sel, nodeId: now(sel.nodeId) } : sel));
+    setMarkedIds((ids) => remapIds(ids, newIds));
+    setLinkFrom((id) => (id === null ? null : now(id)));
+    setNoteNodeId((id) => (id === null ? null : now(id)));
+    setNoteDrafts((drafts) => new Map([...drafts].map(([id, draft]) => [now(id), draft])));
+    setCopied((c) => c && { ...c, twins: remapIds(c.twins, newIds) });
     const d = dragRef.current;
-    if (d?.kind === "node" && d.nodeIds.includes(from)) setDrag({ ...d, nodeIds: remapIds(d.nodeIds, from, to) });
+    if (d?.kind === "node" && d.nodeIds.some((id) => newIds.has(id))) setDrag({ ...d, nodeIds: remapIds(d.nodeIds, newIds) });
   });
 
   const adoptLink = useStableCallback((from: number, to: number) => {
@@ -624,12 +665,12 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (!state.nodes.some((n) => n.parentId === nodeId) && !state.links.some((l) => l.fromId === nodeId)) return;
     storeCollapsed([...collapsedIds, nodeId]);
     // Eine Auswahl im zugeklappten Ast geht auf den zugeklappten Knoten über.
-    setSelected((sel) => {
-      if (!sel || sel.kind === "root") return sel;
-      const from = sel.kind === "mirror" ? linkById.get(sel.linkId)?.fromId : nodeById.get(sel.nodeId)?.parentId;
-      const hides = from != null && (from === nodeId || ancestorsOf(from).includes(nodeId));
-      return hides ? { kind: "node", nodeId, boardId: sel.boardId } : sel;
-    });
+    const sel = activeSelection;
+    if (!sel || sel.kind === "root") return;
+    const from = sel.kind === "mirror" ? linkById.get(sel.linkId)?.fromId : nodeById.get(sel.nodeId)?.parentId;
+    if (from == null || (from !== nodeId && !ancestorsOf(from).includes(nodeId))) return;
+    setSelected({ kind: "node", nodeId, boardId: sel.boardId });
+    openToolbar("menu");
   };
 
   /** Zeigt unter einem Spiegel auch die Unterknoten des Originals oder blendet sie wieder aus. */
@@ -670,7 +711,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
         return { state: linked.state, item: res.item };
       },
     ).then((item) => {
-      if (item) adoptNode(temp, item.id);
+      if (item) adoptNodes(new Map([[temp, item.id]]));
     });
   };
 
@@ -707,15 +748,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const step = (dir: -1 | 1) => applyMoves(moveByOne(state.nodes, stepIds, dir));
 
   /** Löscht einen Knoten samt Unterknoten; verknüpfte Tasks werden mitgelöscht oder bleiben unverknüpft im Board. */
-  const deleteNode = (id: number, withTasks: boolean) => {
-    const title = nodeById.get(id)?.title ?? "";
-    const subtree = descendantIds(state.nodes, id).add(id);
-    const linked = state.tasks.filter((t) => t.nodeId !== null && subtree.has(t.nodeId));
-    select(null);
-    if (withTasks) {
-      const ids = new Set(linked.map((t) => t.id));
-      setDrawer((d) => (d && ids.has(d.taskId) ? null : d));
-    }
+  const removeNode = (id: number, withTasks: boolean) => {
     void mutate(
       (s) => {
         const gone = descendantIds(s.nodes, id).add(id);
@@ -731,8 +764,103 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       },
       () => api<MutationResult<never>>("DELETE", `/api/nodes/${real(id)}${withTasks ? "?tasks=delete" : ""}`),
     );
+  };
+
+  const deleteNode = (id: number, withTasks: boolean) => {
+    const title = nodeById.get(id)?.title ?? "";
+    const subtree = descendantIds(state.nodes, id).add(id);
+    const linked = state.tasks.filter((t) => t.nodeId !== null && subtree.has(t.nodeId));
+    select(null);
+    if (withTasks) {
+      const ids = new Set(linked.map((t) => t.id));
+      setDrawer((d) => (d && ids.has(d.taskId) ? null : d));
+    }
+    removeNode(id, withTasks);
     toast(deletedNodeMessage(title, linked, withTasks));
   };
+
+  // --- Kopieren und Einfügen -----------------------------------------------------------------
+
+  /** Kopiert die gewählten bzw. markierten Knoten mit ihren Unterknoten. Tasks und Verbindungen bleiben beim Original. */
+  const copyNodes = () => {
+    const copies = copyBranches(state.nodes, copyIds);
+    const twins = copies.filter((c) => c.under === null).map((c) => c.id);
+    if (twins.length === 0) return;
+    setCopied({ copies, twins });
+    // Der nächste Klick wählt das Ziel, statt es zu markieren.
+    setMarkMode(false);
+    // Damit lässt sich der Zweig auch ausserhalb der Mindmap einfügen, als Text. Im Portal ist das gesperrt.
+    navigator.clipboard?.writeText(copiesAsText(copies)).catch(() => undefined);
+    const below = copies.length - twins.length;
+    toast(
+      `${copiedName(copies)}${below > 0 ? ` mit ${below} Unterknoten` : ""} kopiert. Ziel anklicken, dann «Einfügen».`,
+      "ok",
+    );
+  };
+
+  /**
+   * Fügt die kopierten Knoten unter dem gewählten Knoten ein (bei einem Spiegel unter dem Original), ohne Auswahl direkt
+   * am Board. Neben dem Original oder einer früheren Kopie kommen sie gleich danach.
+   */
+  const pasteNodes = () => {
+    if (!copied) return;
+    const { copies, twins } = copied;
+    if (marked.length > 1 && marked.some((n) => !twins.includes(n.id))) {
+      toast("Zum Einfügen bitte nur einen Knoten wählen.");
+      return;
+    }
+    const selectedId = activeSelection && activeSelection.kind !== "root" ? activeSelection.nodeId : undefined;
+    const target = marked.at(-1) ?? (selectedId === undefined ? undefined : nodeById.get(selectedId));
+    const boardId = target?.boardId ?? activeSelection?.boardId ?? hoverMind?.boardId ?? visibleBoards[0]?.id;
+    if (boardId === undefined) return;
+    const beside = target !== undefined && twins.includes(target.id);
+    const parentId = beside ? target.parentId : (target?.id ?? null);
+    const ids = copies.map(() => nextTempId());
+    const nodes = placeCopies(state.nodes, copies, ids, { boardId, parentId, afterId: beside ? target.id : undefined });
+    const tops = ids.filter((_, i) => copies[i].under === null);
+
+    // Der Zweig mit der Kopie geht auf. Was im Original zugeklappt ist, ist es auch in der Kopie.
+    const open = parentId === null ? [] : [parentId, ...ancestorsOf(parentId)];
+    const folded = ids.filter((_, i) => collapsed.has(copies[i].id) && copies.some((c) => c.under === i));
+    setCollapsedIds([...collapsedIds.filter((id) => nodeById.has(id) && !open.includes(id)), ...folded]);
+
+    void mutate<number[]>(
+      (s) => ({ ...s, nodes: [...s.nodes, ...nodes] }),
+      async () => {
+        const res = await api<MutationResult<number[]>>("POST", "/api/nodes", {
+          boardId: real(boardId),
+          parentId: parentId === null ? null : real(parentId),
+          nodes: nodes.map(({ title, position }, i) => ({ under: copies[i].under, title, position })),
+        });
+        res.item?.forEach((id, i) => idMap.current.set(ids[i], id));
+        return res;
+      },
+    ).then((item) => {
+      if (item) adoptNodes(new Map(item.map((id, i) => [ids[i], id])));
+    });
+
+    reveal(boardId, "mindmap");
+    select(tops.length === 1 ? { kind: "node", nodeId: tops[0], boardId } : null);
+    if (tops.length > 1) setMarkedIds(tops);
+    setCopied({ copies, twins: [...twins, ...tops] });
+    setPastedId(tops[0]);
+    const what = tops.length === 1 ? `Kopie von ${copiedName(copies)}` : `${tops.length} Kopien`;
+    const verb = `${beside ? "steh" : "häng"}${tops.length === 1 ? "t" : "en"}`;
+    const place = beside ? "gleich danach" : `unter «${clip(target?.title ?? boardById.get(boardId)?.title ?? "")}»`;
+    toast(`${what} ${verb} jetzt ${place}`, "ok", { label: "Rückgängig", run: () => undoPaste(ids) });
+  };
+
+  /** Nimmt eingefügte Knoten wieder weg, solange darunter nichts anderes hängt. */
+  const undoPaste = useStableCallback((ids: readonly number[]) => {
+    const own = new Set(ids.map((id) => (nodeById.has(id) ? id : real(id))));
+    const isOwn = (id: number | null) => id !== null && own.has(id);
+    if (state.nodes.some((n) => isOwn(n.parentId) && !isOwn(n.id))) {
+      toast("Das geht nicht mehr: Unter der Kopie hängen inzwischen weitere Knoten.", "error");
+      return;
+    }
+    for (const n of state.nodes) if (isOwn(n.id) && !isOwn(n.parentId)) removeNode(n.id, false);
+    toast("Rückgängig gemacht");
+  });
 
   // --- Verbindungen ------------------------------------------------------------------------
 
@@ -793,7 +921,6 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (!from) return;
     removeLink(linkId);
     select({ kind: "node", nodeId: from.id, boardId: from.boardId });
-    openToolbar("menu");
     toast("Verbindung gelöst", "info", undo(() => addLink(link.fromId, link.toId)));
   };
 
@@ -918,10 +1045,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     reveal(node.boardId, "mindmap");
     full.switchTo("mindmap");
     // Beim Markieren und Verbinden nur hinspringen: So lassen sich auch gesuchte Knoten dazunehmen bzw. als Ziel wählen.
-    if (!marking && !linkSource) {
-      select({ kind: "node", nodeId, boardId: node.boardId });
-      openToolbar("menu");
-    }
+    if (!marking && !linkSource) select({ kind: "node", nodeId, boardId: node.boardId });
     window.setTimeout(() => mindRef.current?.focusNode(nodeId), 90);
   });
 
@@ -1264,7 +1388,6 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       return;
     }
     select(sel);
-    openToolbar("menu");
   });
 
   const onMindDoubleClick = useStableCallback((sel: MindSelection) => {
@@ -1342,19 +1465,35 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     mindRef.current?.focusBoard(boardId);
   });
 
-  // Tastatur: N neuer Knoten, Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl bzw. Markierung aufheben,
-  // Alt+↑/↓ unter den Geschwistern verschieben (auch mehrere markierte Knoten). Bei einem Spiegel springt Enter zum
-  // Original und Entf löst die Verbindung.
+  /** Cmd/Ctrl+C und V kopieren und einfügen, Alt+↑/↓ unter den Geschwistern verschieben (auch mehrere markierte Knoten). */
+  const onShortcut = (e: KeyboardEvent) => {
+    if (dragRef.current || drawer || boardDialog || accountOpen) return;
+    if (view === "board" || view === "boards" || full.pane === "board") return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+    const command = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+    const key = e.key.toLowerCase();
+    if (command && key === "c") {
+      // Markierten Text kopiert wie üblich der Browser.
+      if (copyIds.length === 0 || linkSource || window.getSelection()?.toString()) return;
+      if (!e.repeat) copyNodes();
+    } else if (command && key === "v") {
+      if (!copied || linkSource) return;
+      if (!e.repeat) pasteNodes();
+    } else if (!e.metaKey && !e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      if (stepIds.length === 0) return;
+      step(e.key === "ArrowUp" ? -1 : 1);
+    } else return;
+    e.preventDefault();
+  };
+
+  // Tastatur: N neuer Knoten, Enter/F2 umbenennen, Tab Unterknoten, Entf löschen, Esc Auswahl bzw. Markierung aufheben.
+  // Bei einem Spiegel springt Enter zum Original und Entf löst die Verbindung.
   // (Cmd+T geht nicht: Den Shortcut behält der Browser für neue Tabs, die Seite bekommt ihn nie zu sehen.)
   const onKeyDown = useStableCallback((e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey) return;
-    if (e.altKey) {
-      if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || dragRef.current || drawer || boardDialog || accountOpen) return;
-      if (stepIds.length === 0 || view === "board" || view === "boards" || full.pane === "board") return;
-      const el = e.target instanceof Element ? e.target : null;
-      if (el?.closest("input, textarea, select, [contenteditable='true']")) return;
-      e.preventDefault();
-      step(e.key === "ArrowUp" ? -1 : 1);
+    if (e.defaultPrevented) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      onShortcut(e);
       return;
     }
     if (dragRef.current) {
@@ -1747,7 +1886,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 )}
                 {activeSelection && activeSelection.kind !== "mirror" && selectedBoard && !linkSource && (
                   <NodeToolbar
-                    key={`${selectionKey(activeSelection)}:${toolbar.key}`}
+                    key={toolbar.key}
                     kind={activeSelection.kind}
                     title={selectedNode?.title ?? selectedBoard.title}
                     hasTask={Boolean(selectedTask)}
@@ -1757,6 +1896,9 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     linkedTasks={selectedLinkedTitles}
                     checklist={selectedChecklist}
                     initialMode={toolbar.mode}
+                    copied={copied && copiedName(copied.copies)}
+                    onCopy={copyNodes}
+                    onPaste={pasteNodes}
                     onAddChild={(title) => createNode(selectedBoard.id, selectedNode?.id ?? null, title)}
                     onRename={(title) => {
                       if (selectedNode) renameNode(selectedNode.id, title);
@@ -1777,7 +1919,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                       if (selectedNode) startLinking(selectedNode.id);
                     }}
                     onToggleNote={
-                      selectedNode && selectedNode.id > 0 && selectedSubtree?.size
+                      selectedNode && selectedSubtree?.size
                         ? () => setNoteNodeId(noteNode ? null : selectedNode.id)
                         : null
                     }
@@ -1796,7 +1938,6 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
               <div className="note-anchor" ref={noteRef}>
                 {noteNode && noteInput && (
                   <ClaudeNote
-                    key={noteNode.id}
                     input={noteInput}
                     draft={noteDrafts.get(noteNode.id)}
                     onEdit={(draft) => editNote(noteNode.id, draft)}
@@ -1823,6 +1964,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                 <div className="mark-dock">
                   <MarkBar
                     count={marked.length}
+                    onCopy={copyNodes}
                     canMoveUp={canStep(-1)}
                     canMoveDown={canStep(1)}
                     onMove={step}
