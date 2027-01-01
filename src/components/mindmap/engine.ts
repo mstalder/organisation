@@ -432,29 +432,48 @@ export class MindmapEngine {
     this.focusKey(mirrorKey(linkId));
   }
 
-  /** Schiebt die Ansicht gerade so weit, dass der Knoten ganz zu sehen ist. Der Zoom bleibt. */
-  panTo(nodeId: number) {
-    const found = this.findCard(nodeKey(nodeId));
-    if (!found || !this.width || !this.height) return;
-    const { view, card } = found;
-    const at = card.mesh.position.clone().add(view.content.position).add(view.targetPos);
+  /**
+   * Schiebt die Ansicht gerade so weit, dass die Karten ganz zu sehen sind. Der Zoom bleibt, ausser sie haben zusammen
+   * keinen Platz: Dann geht die Kamera so weit zurück wie nötig.
+   */
+  panTo(keys: readonly string[]) {
+    if (!this.width || !this.height) return;
+    const box = new THREE.Box3();
+    for (const key of keys) {
+      const found = this.findCard(key);
+      if (!found) continue;
+      const { view, card } = found;
+      const at = card.mesh.position.clone().add(view.content.position).add(view.targetPos);
+      box.union(new THREE.Box3().setFromCenterAndSize(at, new THREE.Vector3(card.node.w, card.node.h, 0)));
+    }
+    if (box.isEmpty()) return;
+    const at = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
     // Fliegt die Kamera gerade, zählt, wo sie ankommt.
-    const camera = this.camAnim?.toPos ?? this.camera.position;
     const target = this.camAnim?.toTarget ?? this.controls.target;
-    const halfHeight = (camera.z - at.z) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const offset = (this.camAnim?.toPos ?? this.camera.position).clone().sub(target);
+    const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const inside = 1 - (2 * PAN_MARGIN) / this.height;
+    const insideX = 1 - (2 * PAN_MARGIN) / this.width;
+    const needed = Math.max(size.y / 2 / inside, size.x / 2 / insideX / this.camera.aspect) / tanV;
+    const distance = target.z + offset.z - at.z;
+    const zoomOut = keys.length > 1 && needed > distance;
+    if (zoomOut) offset.multiplyScalar(Math.min(needed / distance, this.controls.maxDistance / offset.length()));
+    const camera = target.clone().add(offset);
+    const halfHeight = (camera.z - at.z) * tanV;
     const margin = (PAN_MARGIN / this.height) * 2 * halfHeight;
-    const missing = (where: number, from: number, half: number, size: number) => {
-      const reach = Math.max(0, half - size / 2 - margin);
+    const missing = (where: number, from: number, half: number, length: number) => {
+      const reach = Math.max(0, half - length / 2 - margin);
       return where - clamp(where, from - reach, from + reach);
     };
     const move = new THREE.Vector3(
-      missing(at.x, camera.x, halfHeight * this.camera.aspect, card.node.w),
-      missing(at.y, camera.y, halfHeight, card.node.h),
+      missing(at.x, camera.x, halfHeight * this.camera.aspect, size.x),
+      missing(at.y, camera.y, halfHeight, size.y),
       0,
     );
-    if (move.lengthSq() === 0) return;
+    if (!zoomOut && move.lengthSq() === 0) return;
     this.autoFit = false;
-    this.animateCamera(camera.clone().add(move), target.clone().add(move), true, 0.5);
+    this.animateCamera(camera.add(move), target.clone().add(move), true, 0.5);
   }
 
   fitView(animate = true) {

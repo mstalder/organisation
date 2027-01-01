@@ -13,8 +13,8 @@ export interface MindmapHandle {
   focusBoard(boardId: number): void;
   /** Zum Spiegelknoten dieser Verbindung. */
   focusMirror(linkId: number): void;
-  /** Rückt die Ansicht nach, falls der Knoten nicht ganz zu sehen ist. */
-  panTo(nodeId: number): void;
+  /** Rückt die Ansicht nach, falls die Karten nicht ganz zu sehen sind. */
+  panTo(keys: readonly string[]): void;
   fitView(): void;
   setDropTarget(key: string | null, zone?: DropZone): void;
 }
@@ -96,7 +96,7 @@ export default function MindmapCanvas(props: Props) {
       focusNode: (id) => engine.focusNode(id),
       focusBoard: (id) => engine.focusBoard(id),
       focusMirror: (id) => engine.focusMirror(id),
-      panTo: (id) => engine.panTo(id),
+      panTo: (keys) => engine.panTo(keys),
       fitView: () => engine.fitView(true),
       setDropTarget: (key, zone) => engine.setDropTarget(key, zone),
     });

@@ -134,7 +134,14 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   - Mehrere markierte Knoten lassen sich zusammen kopieren, mit «Kopieren» in der Leiste unten oder Cmd/Strg+C.
   - Tasks und Verbindungen bleiben beim Original.
   - Kopiert bleibt etwas bis zum nächsten Kopieren oder bis die Seite neu lädt, auch wenn das Original inzwischen
-    gelöscht ist. In anderen Programmen fügt Cmd/Strg+V den Zweig als Text ein (nicht aus dem Portal).
+    gelöscht ist. In anderen Programmen fügt Cmd/Strg+V den Zweig als Text ein.
+- **Liste einfügen:** Eine Liste irgendwo kopieren (Chat, Notizen, Word …), den Knoten anklicken, Cmd/Strg+V: Jede Zeile
+  wird ein eigener Unterknoten, ohne «-», «•», Nummer oder Kästchen davor. Dasselbe geht im Feld für einen neuen Knoten.
+  - Eingerückte Punkte hängen unter dem Punkt darüber, Punkte nach einer Überschrift unter dieser.
+  - Der Knoten bleibt gewählt, eine weitere Liste kommt zuunterst dazu. «Rückgängig» nimmt die neuen Knoten wieder weg.
+  - Höchstens 200 Zeilen auf einmal, Titel über 160 Zeichen werden gekürzt (die Meldung weist darauf hin).
+  - Cmd/Strg+V nimmt immer, was zuletzt kopiert wurde: einen Knoten aus der Mindmap oder Text von anderswo. «Einfügen»
+    in der Knotenleiste fügt nur kopierte Knoten ein.
 - **Umbenennen:** Ist der Knoten mit einem Task verknüpft, bekommt der Task denselben Namen. Umgekehrt genauso:
   Wer den Task in den Details umbenennt (Titel anklicken oder Stift daneben), benennt auch den Knoten um.
 - **Reihenfolge:** Knoten unter demselben Elternknoten lassen sich umsortieren: an den Rand eines anderen Knotens
@@ -179,7 +186,7 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   In den Details lässt sich das unter «Zuständig» ändern, zur Auswahl steht, wer das Board sieht.
   Tasks aus «+ Task» im Board starten ohne Zuständigkeit. Auf der Karte stehen die Initialen der zuständigen Person.
 - **Tastatur bei gewähltem Knoten:** Enter/F2 umbenennen, Tab Unterknoten anlegen, Cmd/Strg+C kopieren,
-  Cmd/Strg+V einfügen, Alt+↑/↓ verschieben, Entf löschen, Esc Auswahl aufheben. Bei mehreren markierten Knoten:
+  Cmd/Strg+V Knoten oder Liste einfügen, Alt+↑/↓ verschieben, Entf löschen, Esc Auswahl aufheben. Bei mehreren markierten Knoten:
   Cmd/Strg+C, Alt+↑/↓ und Esc. Bei einem Spiegelknoten: Enter/F2 zum Original, Tab Unterknoten des Originals anlegen,
   Cmd/Strg+C und V wie beim Original, Entf Verbindung lösen
 

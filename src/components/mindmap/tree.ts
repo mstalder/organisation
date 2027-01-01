@@ -167,12 +167,16 @@ export function withMoves(nodes: MindNode[], moves: readonly NodeMove[]): MindNo
   });
 }
 
-/** Kopie eines Knotens. under: Stelle seines Elternknotens in derselben Liste, null bei den obersten. */
-export interface NodeCopy {
-  /** Das Original. */
-  id: number;
+/** Neuer Knoten in einer Liste. under: Stelle seines Elternknotens in derselben Liste, null bei den obersten. */
+export interface Branch {
   under: number | null;
   title: string;
+}
+
+/** Kopie eines Knotens. */
+export interface NodeCopy extends Branch {
+  /** Das Original. */
+  id: number;
 }
 
 /** Kopiert die Knoten mit allem, was darunter hängt: Eltern vor ihren Unterknoten, Geschwister in ihrer Reihenfolge. */
@@ -187,12 +191,12 @@ export function copyBranches(nodes: MindNode[], ids: readonly number[]): NodeCop
 }
 
 /**
- * Die Kopien als neue Knoten mit den IDs aus ids. Die obersten kommen unter parentId (null: direkt ans Board), gleich
+ * Die Liste als neue Knoten mit den IDs aus ids. Die obersten kommen unter parentId (null: direkt ans Board), gleich
  * nach dem Unterknoten afterId oder ohne diesen zuunterst.
  */
-export function placeCopies(
+export function placeBranches(
   nodes: MindNode[],
-  copies: readonly NodeCopy[],
+  branches: readonly Branch[],
   ids: readonly number[],
   { boardId, parentId, afterId }: { boardId: number; parentId: number | null; afterId?: number },
 ): MindNode[] {
@@ -200,10 +204,10 @@ export function placeCopies(
   const index = afterId === undefined ? siblings.length : siblings.findIndex((n) => n.id === afterId) + 1;
   const prev = siblings[index - 1]?.position ?? 0;
   const next = siblings[index]?.position;
-  const tops = copies.filter((c) => c.under === null).length;
+  const tops = branches.filter((b) => b.under === null).length;
   const gap = next === undefined ? 1 : (next - prev) / (tops + 1);
   let top = 0;
-  return copies.map(({ under, title }, i) => ({
+  return branches.map(({ under, title }, i) => ({
     id: ids[i],
     boardId,
     parentId: under === null ? parentId : ids[under],

@@ -41,6 +41,8 @@ interface Props {
   /** Den Knoten samt Unterknoten kopieren. */
   onCopy(): void;
   onPaste(): void;
+  /** Kopierte Liste ins Feld für einen neuen Knoten eingefügt: Jeder Punkt wird ein Knoten. false: Es ist keine Liste. */
+  onPasteList(text: string): boolean;
   onAddChild(title: string): void;
   onRename(title: string): void;
   /** withTasks: verknüpfte Tasks mitlöschen, statt nur ihre Verknüpfung zu lösen. */
@@ -136,6 +138,10 @@ export default function NodeToolbar(props: Props) {
             placeholder={mode === "add" ? `Neuer Knoten unter «${props.title}»` : "Titel"}
             aria-label={mode === "add" ? "Titel des neuen Knotens" : "Neuer Titel"}
             onChange={(e) => setValue(e.target.value)}
+            onPaste={(e) => {
+              if (mode !== "add" || value.trim()) return;
+              if (props.onPasteList(e.clipboardData.getData("text/plain"))) e.preventDefault();
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.stopPropagation();

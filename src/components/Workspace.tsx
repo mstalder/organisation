@@ -62,11 +62,13 @@ import {
   mirrorKey,
   nodeKey,
   originKey,
+  rootKey,
   selectionKey,
   type CardAction,
   type MindSelection,
   type MirrorSelection,
 } from "./mindmap/keys";
+import { listToBranches, TITLE_MAX } from "./mindmap/list";
 import {
   copiesAsText,
   copyBranches,
@@ -74,9 +76,10 @@ import {
   moveBeside,
   moveByOne,
   moveInto,
-  placeCopies,
+  placeBranches,
   visibleInOrder,
   withMoves,
+  type Branch,
   type NodeCopy,
 } from "./mindmap/tree";
 import MirrorBar from "./MirrorBar";
@@ -229,6 +232,30 @@ interface CopiedNodes {
   copies: NodeCopy[];
   /** Die Originale und ihre schon eingefügten Kopien. Ist einer davon gewählt, kommt die nächste Kopie daneben statt darunter. */
   twins: readonly number[];
+  /** So stehen sie als Text in der Zwischenablage (null: Der Browser hat das nicht erlaubt). */
+  text: string | null;
+}
+
+/** So viele Punkte lassen sich auf einmal einfügen: Schutz vor einem versehentlich kopierten ganzen Dokument. */
+const MAX_LIST = 200;
+
+/** Schreibt in die Zwischenablage. Im Portal (iframe) ist der direkte Weg gesperrt, dort geht es über das copy-Ereignis. */
+async function writeClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    let written = false;
+    const onCopy = (e: ClipboardEvent) => {
+      e.clipboardData?.setData("text/plain", text);
+      e.preventDefault();
+      written = true;
+    };
+    document.addEventListener("copy", onCopy);
+    document.execCommand("copy");
+    document.removeEventListener("copy", onCopy);
+    return written;
+  }
 }
 
 /** Was kopiert ist: «Titel» bzw. «3 Knoten». */
@@ -417,8 +444,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const [noteDrafts, setNoteDrafts] = useState<ReadonlyMap<number, NoteDraft | undefined>>(new Map());
   /** Zum Einfügen bereit, bis etwas anderes kopiert wird oder die Seite neu lädt. */
   const [copied, setCopied] = useState<CopiedNodes | null>(null);
-  /** Zuletzt eingefügter Knoten: Die Ansicht rückt nach, falls er ausserhalb liegt. */
-  const [pastedId, setPastedId] = useState<number | null>(null);
+  /** Karten zum zuletzt Eingefügten: Die Ansicht rückt nach, falls sie ausserhalb liegen. */
+  const [pastedKeys, setPastedKeys] = useState<readonly string[]>([]);
   const [hoverMind, setHoverMind] = useState<MindSelection | null>(null);
   const [hoverTaskId, setHoverTaskId] = useState<number | null>(null);
   const [flashTaskIds, setFlashTaskIds] = useState<readonly number[]>([]);
@@ -482,8 +509,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   useEffect(() => () => window.clearTimeout(flashTimer.current), []);
 
   useEffect(() => {
-    if (pastedId !== null) mindRef.current?.panTo(pastedId);
-  }, [pastedId]);
+    if (pastedKeys.length > 0) mindRef.current?.panTo(pastedKeys);
+  }, [pastedKeys]);
 
   const dragging = drag !== null;
   useEffect(() => {
@@ -786,16 +813,61 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const copies = copyBranches(state.nodes, copyIds);
     const twins = copies.filter((c) => c.under === null).map((c) => c.id);
     if (twins.length === 0) return;
-    setCopied({ copies, twins });
+    const text = copiesAsText(copies);
+    setCopied({ copies, twins, text });
     // Der nächste Klick wählt das Ziel, statt es zu markieren.
     setMarkMode(false);
-    // Damit lässt sich der Zweig auch ausserhalb der Mindmap einfügen, als Text. Im Portal ist das gesperrt.
-    navigator.clipboard?.writeText(copiesAsText(copies)).catch(() => undefined);
+    // Damit lässt sich der Zweig auch ausserhalb der Mindmap einfügen, als Text. Und beim Einfügen zeigt der Text, ob
+    // seither etwas anderes kopiert wurde.
+    void writeClipboard(text).then((written) => {
+      if (!written) setCopied((c) => (c?.copies === copies ? { ...c, text: null } : c));
+    });
     const below = copies.length - twins.length;
     toast(
       `${copiedName(copies)}${below > 0 ? ` mit ${below} Unterknoten` : ""} kopiert. Ziel anklicken, dann «Einfügen».`,
       "ok",
     );
+  };
+
+  /** Knoten, unter den Eingefügtes kommt: der gewählte bzw. markierte, bei einem Spiegel das Original. */
+  const pasteTarget = () => {
+    const selectedId = activeSelection && activeSelection.kind !== "root" ? activeSelection.nodeId : undefined;
+    return marked.at(-1) ?? (selectedId === undefined ? undefined : nodeById.get(selectedId));
+  };
+
+  /**
+   * Legt mehrere Knoten samt Unterknoten in einem Schritt an und liefert ihre vorläufigen IDs. Der Zweig, in den sie
+   * kommen, geht auf. folded: Stellen der Knoten, die zugeklappt beginnen.
+   */
+  const insertBranches = (
+    branches: readonly Branch[],
+    place: { boardId: number; parentId: number | null; afterId?: number },
+    folded: readonly number[] = [],
+  ) => {
+    const { boardId, parentId } = place;
+    const ids = branches.map(() => nextTempId());
+    const nodes = placeBranches(state.nodes, branches, ids, place);
+    const open = parentId === null ? [] : [parentId, ...ancestorsOf(parentId)];
+    setCollapsedIds([
+      ...collapsedIds.filter((id) => nodeById.has(id) && !open.includes(id)),
+      ...folded.map((i) => ids[i]),
+    ]);
+
+    void mutate<number[]>(
+      (s) => ({ ...s, nodes: [...s.nodes, ...nodes] }),
+      async () => {
+        const res = await api<MutationResult<number[]>>("POST", "/api/nodes", {
+          boardId: real(boardId),
+          parentId: parentId === null ? null : real(parentId),
+          nodes: nodes.map(({ title, position }, i) => ({ under: branches[i].under, title, position })),
+        });
+        res.item?.forEach((id, i) => idMap.current.set(ids[i], id));
+        return res;
+      },
+    ).then((item) => {
+      if (item) adoptNodes(new Map(item.map((id, i) => [ids[i], id])));
+    });
+    return ids;
   };
 
   /**
@@ -809,45 +881,53 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       toast("Zum Einfügen bitte nur einen Knoten wählen.");
       return;
     }
-    const selectedId = activeSelection && activeSelection.kind !== "root" ? activeSelection.nodeId : undefined;
-    const target = marked.at(-1) ?? (selectedId === undefined ? undefined : nodeById.get(selectedId));
+    const target = pasteTarget();
     const boardId = target?.boardId ?? activeSelection?.boardId ?? hoverMind?.boardId ?? visibleBoards[0]?.id;
     if (boardId === undefined) return;
     const beside = target !== undefined && twins.includes(target.id);
     const parentId = beside ? target.parentId : (target?.id ?? null);
-    const ids = copies.map(() => nextTempId());
-    const nodes = placeCopies(state.nodes, copies, ids, { boardId, parentId, afterId: beside ? target.id : undefined });
+    // Was im Original zugeklappt ist, ist es auch in der Kopie.
+    const folded = copies.flatMap((c, i) => (collapsed.has(c.id) && copies.some((d) => d.under === i) ? [i] : []));
+    const ids = insertBranches(copies, { boardId, parentId, afterId: beside ? target.id : undefined }, folded);
     const tops = ids.filter((_, i) => copies[i].under === null);
-
-    // Der Zweig mit der Kopie geht auf. Was im Original zugeklappt ist, ist es auch in der Kopie.
-    const open = parentId === null ? [] : [parentId, ...ancestorsOf(parentId)];
-    const folded = ids.filter((_, i) => collapsed.has(copies[i].id) && copies.some((c) => c.under === i));
-    setCollapsedIds([...collapsedIds.filter((id) => nodeById.has(id) && !open.includes(id)), ...folded]);
-
-    void mutate<number[]>(
-      (s) => ({ ...s, nodes: [...s.nodes, ...nodes] }),
-      async () => {
-        const res = await api<MutationResult<number[]>>("POST", "/api/nodes", {
-          boardId: real(boardId),
-          parentId: parentId === null ? null : real(parentId),
-          nodes: nodes.map(({ title, position }, i) => ({ under: copies[i].under, title, position })),
-        });
-        res.item?.forEach((id, i) => idMap.current.set(ids[i], id));
-        return res;
-      },
-    ).then((item) => {
-      if (item) adoptNodes(new Map(item.map((id, i) => [ids[i], id])));
-    });
 
     reveal(boardId, "mindmap");
     select(tops.length === 1 ? { kind: "node", nodeId: tops[0], boardId } : null);
     if (tops.length > 1) setMarkedIds(tops);
-    setCopied({ copies, twins: [...twins, ...tops] });
-    setPastedId(tops[0]);
+    setCopied({ ...copied, twins: [...twins, ...tops] });
+    setPastedKeys([nodeKey(tops[0])]);
     const what = tops.length === 1 ? `Kopie von ${copiedName(copies)}` : `${tops.length} Kopien`;
     const verb = `${beside ? "steh" : "häng"}${tops.length === 1 ? "t" : "en"}`;
-    const place = beside ? "gleich danach" : `unter «${clip(target?.title ?? boardById.get(boardId)?.title ?? "")}»`;
-    toast(`${what} ${verb} jetzt ${place}`, "ok", { label: "Rückgängig", run: () => undoPaste(ids) });
+    const where = beside ? "gleich danach" : `unter «${clip(target?.title ?? boardById.get(boardId)?.title ?? "")}»`;
+    toast(`${what} ${verb} jetzt ${where}`, "ok", { label: "Rückgängig", run: () => undoPaste(ids) });
+  };
+
+  /**
+   * Fügt kopierten Text unter dem gewählten Knoten bzw. der gewählten Wurzel ein, jeden Punkt als eigenen Knoten. Das Ziel
+   * bleibt gewählt, so kommt eine weitere Liste an dieselbe Stelle.
+   */
+  const pasteList = (text: string) => {
+    const { branches, shortened } = listToBranches(text);
+    if (branches.length === 0) return;
+    const target = pasteTarget();
+    const boardId = target?.boardId ?? activeSelection?.boardId;
+    if (boardId === undefined || marked.length > 1) {
+      toast("Zum Einfügen bitte zuerst einen einzelnen Knoten anklicken.");
+      return;
+    }
+    if (branches.length > MAX_LIST) {
+      toast(`Der kopierte Text hat ${branches.length} Zeilen. Einfügen lassen sich höchstens ${MAX_LIST} auf einmal.`, "error");
+      return;
+    }
+    const ids = insertBranches(branches, { boardId, parentId: target?.id ?? null });
+    select(target ? { kind: "node", nodeId: target.id, boardId } : { kind: "root", boardId });
+    setPastedKeys([target ? nodeKey(target.id) : rootKey(boardId), ...ids.map(nodeKey)]);
+    const what = ids.length === 1 ? `«${clip(branches[0].title)}» hängt` : `${ids.length} neue Knoten hängen`;
+    const cut = shortened > 0 ? `. ${plural(shortened, "Titel war", "Titel waren")} zu lang: auf ${TITLE_MAX} Zeichen gekürzt` : "";
+    toast(`${what} jetzt unter «${clip(target?.title ?? boardById.get(boardId)?.title ?? "")}»${cut}`, "ok", {
+      label: "Rückgängig",
+      run: () => undoPaste(ids),
+    });
   };
 
   /** Nimmt eingefügte Knoten wieder weg, solange darunter nichts anderes hängt. */
@@ -855,7 +935,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     const own = new Set(ids.map((id) => (nodeById.has(id) ? id : real(id))));
     const isOwn = (id: number | null) => id !== null && own.has(id);
     if (state.nodes.some((n) => isOwn(n.parentId) && !isOwn(n.id))) {
-      toast("Das geht nicht mehr: Unter der Kopie hängen inzwischen weitere Knoten.", "error");
+      toast("Das geht nicht mehr: Unter dem Eingefügten hängen inzwischen weitere Knoten.", "error");
       return;
     }
     for (const n of state.nodes) if (isOwn(n.id) && !isOwn(n.parentId)) removeNode(n.id, false);
@@ -1465,12 +1545,16 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     mindRef.current?.focusBoard(boardId);
   });
 
-  /** Cmd/Ctrl+C und V kopieren und einfügen, Alt+↑/↓ unter den Geschwistern verschieben (auch mehrere markierte Knoten). */
+  /** Gelten Kürzel gerade für die Mindmap? Nicht beim Ziehen, in Dialogen und Textfeldern oder wenn nur das Board zu sehen ist. */
+  const isForMindmap = (e: Event) => {
+    if (dragRef.current || drawer || boardDialog || accountOpen) return false;
+    if (view === "board" || view === "boards" || full.pane === "board") return false;
+    return !(e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable='true']"));
+  };
+
+  /** Cmd/Ctrl+C kopiert, Alt+↑/↓ verschiebt unter den Geschwistern (auch mehrere markierte Knoten). Cmd/Ctrl+V: siehe onPaste. */
   const onShortcut = (e: KeyboardEvent) => {
-    if (dragRef.current || drawer || boardDialog || accountOpen) return;
-    if (view === "board" || view === "boards" || full.pane === "board") return;
-    const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+    if (!isForMindmap(e)) return;
     const command = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
     const key = e.key.toLowerCase();
     if (command && key === "c") {
@@ -1478,8 +1562,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
       if (copyIds.length === 0 || linkSource || window.getSelection()?.toString()) return;
       if (!e.repeat) copyNodes();
     } else if (command && key === "v") {
-      if (!copied || linkSource) return;
-      if (!e.repeat) pasteNodes();
+      // Das Einfügen selbst meldet der Browser mit dem paste-Ereignis. Gedrückt halten fügt nur einmal ein.
+      if (!e.repeat) return;
     } else if (!e.metaKey && !e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       if (stepIds.length === 0) return;
       step(e.key === "ArrowUp" ? -1 : 1);
@@ -1548,16 +1632,28 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     }
   });
 
+  /** Cmd/Ctrl+V: die in der Mindmap kopierten Knoten. Wurde seither anderswo Text kopiert, wird jeder Punkt ein Knoten. */
+  const onPaste = useStableCallback((e: ClipboardEvent) => {
+    if (e.defaultPrevented || linkSource || !isForMindmap(e)) return;
+    const text = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+    if (copied && (!text.trim() || copied.text === null || copied.text === text)) pasteNodes();
+    else if (text.trim()) pasteList(text);
+    else return;
+    e.preventDefault();
+  });
+
   useEffect(() => {
     // Fenster verliert den Fokus (z. B. App-Wechsel): laufendes Ziehen abbrechen statt später abzulegen.
     const onBlur = () => dragCancel();
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("paste", onPaste);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("paste", onPaste);
       window.removeEventListener("blur", onBlur);
     };
-  }, [onKeyDown, dragCancel]);
+  }, [onKeyDown, onPaste, dragCancel]);
 
   // Solange Shift, Cmd oder Ctrl gedrückt ist, gibt die Knotenleiste die Karten darunter zum Markieren frei.
   useEffect(() => {
@@ -1899,6 +1995,11 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     copied={copied && copiedName(copied.copies)}
                     onCopy={copyNodes}
                     onPaste={pasteNodes}
+                    onPasteList={(text) => {
+                      if (listToBranches(text).branches.length < 2) return false;
+                      pasteList(text);
+                      return true;
+                    }}
                     onAddChild={(title) => createNode(selectedBoard.id, selectedNode?.id ?? null, title)}
                     onRename={(title) => {
                       if (selectedNode) renameNode(selectedNode.id, title);
