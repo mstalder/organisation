@@ -1,6 +1,6 @@
 import { checklistState, type ChecklistState } from "@/lib/checklist";
 import type { Progress } from "@/lib/progress";
-import type { Board, MindNode, NodeLink, Task } from "@/lib/types";
+import type { Board, MindNode, NodeLink, NodeTodo, Task } from "@/lib/types";
 import { mirrorKey, nodeKey, rootKey, type CardAction } from "./keys";
 
 // Baum-Layout einer Mindmap wie im Mockup: Wurzel links, Äste in der Mitte, Blätter rechts.
@@ -20,6 +20,8 @@ export interface LayoutNode {
   depth: number;
   title: string;
   task: Task | null;
+  /** Knoten-Task: Kästchen zum Abhaken vor dem Titel (null: keiner, auch bei Spiegeln). */
+  todo: NodeTodo | null;
   /** Task des nächsten darüberliegenden Knotens mit Task: In dessen Checkliste lässt sich der Knoten eintragen. */
   parentTask: Task | null;
   /** Stand des Knotens in dieser Checkliste (null, wenn es keinen übergeordneten Task gibt). */
@@ -131,7 +133,7 @@ const DIGIT_W = 7;
 /** Kette mit der Anzahl Spiegel: Breite ohne die Ziffern. */
 const CHAIN_W = 25;
 
-type ActionInfo = Pick<LayoutNode, "kind" | "check" | "mirrorCount" | "childCount" | "folded" | "hiddenCount">;
+type ActionInfo = Pick<LayoutNode, "kind" | "todo" | "check" | "mirrorCount" | "childCount" | "folded" | "hiddenCount">;
 
 export interface ActionSpot {
   action: CardAction;
@@ -148,7 +150,8 @@ function actionList(n: ActionInfo): CardAction[] {
   if (n.kind === "mirror") list.push("origin");
   else {
     if (n.mirrorCount > 0) list.push("mirrors");
-    if (n.check) list.push("check");
+    // Ein Knoten-Task hat schon ein Kästchen: Ein zweites gibt es nur, wenn er bereits in der Checkliste steht.
+    if (n.check && !(n.todo && n.check === "add")) list.push("check");
     list.push("add");
   }
   if (n.childCount > 0) list.push("fold");
@@ -182,9 +185,19 @@ export function actionsWidth(n: ActionInfo) {
   return actions.length === 0 ? 0 : actionsSpan(n, actions) + ACTION_RIGHT;
 }
 
+/** Mitte des ersten Zeichens vor dem Titel. */
+export const MARK_X = 17;
+
+/** Gibt es dieses Zeichen auf der Karte? */
+export function hasAction(n: LayoutNode, action: CardAction) {
+  return action === "todo" ? n.todo !== null : actionList(n).includes(action);
+}
+
 /** Welches Zeichen liegt an dieser Stelle der Karte? Etwas grosszügiger als das Zeichen selbst. */
 export function actionAt(n: LayoutNode, x: number, y: number): CardAction | null {
   const slop = ACTION_GAP / 2;
+  const reach = ACTION_SIZE / 2 + slop;
+  if (n.todo && Math.abs(x - MARK_X) <= reach && Math.abs(y - n.h / 2) <= reach) return "todo";
   for (const spot of cardActions(n)) {
     if (x >= spot.x - slop && x <= spot.x + spot.w + slop && y >= spot.y - slop && y <= spot.y + ACTION_SIZE + slop) {
       return spot.action;
@@ -195,6 +208,7 @@ export function actionAt(n: LayoutNode, x: number, y: number): CardAction | null
 
 export function actionLabel(n: LayoutNode, action: CardAction): string {
   if (action === "add") return `Unterknoten unter «${n.title}» hinzufügen`;
+  if (action === "todo") return n.todo === "done" ? `«${n.title}» wieder öffnen` : `«${n.title}» abhaken`;
   if (action === "origin") return `Zum Original «${n.title}» springen`;
   if (action === "mirrors") {
     return n.mirrorCount === 1
@@ -216,7 +230,7 @@ export function actionLabel(n: LayoutNode, action: CardAction): string {
 /** Erklärt das Zeichen «teilweise erledigt», leer bei allen anderen Karten. */
 export function progressLabel({ progress }: LayoutNode): string {
   if (progress?.state !== "partial") return "";
-  if (progress.open === 0) return "Teilweise erledigt: Darunter ist alles erledigt, nur der Task selbst ist noch offen";
+  if (progress.open === 0) return "Teilweise erledigt: Darunter ist alles erledigt, nur der Knoten selbst ist noch offen";
   return `Teilweise erledigt: Darunter ${progress.open === 1 ? "ist noch 1 Punkt" : `sind noch ${progress.open} Punkte`} offen`;
 }
 
@@ -225,6 +239,7 @@ const PLAIN = {
   nodeId: null,
   mirror: null,
   task: null,
+  todo: null,
   parentTask: null,
   check: null,
   mirrorCount: 0,
@@ -306,6 +321,7 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
         depth,
         title: n.title,
         task,
+        todo: task ? null : n.todo,
         parentTask,
         check: parentTask ? checklistState(parentTask, n.title) : null,
         mirrorCount: graph.linksTo.get(n.id)?.length ?? 0,

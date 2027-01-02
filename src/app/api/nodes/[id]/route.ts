@@ -1,7 +1,13 @@
-import { finite, has, idParam, nullableInteger, readJson, requireUser, route, text } from "@/lib/http";
+import { finite, has, HttpError, idParam, nullableInteger, readJson, requireUser, route, text } from "@/lib/http";
 import { deleteNode, loadState, nodeAccess, updateNode } from "@/lib/repo";
+import type { NodeTodo } from "@/lib/types";
 
 type Ctx = RouteContext<"/api/nodes/[id]">;
+
+function todo(value: unknown): NodeTodo | null {
+  if (value !== null && value !== "open" && value !== "done") throw new HttpError(400, "Knoten-Task ist ungültig");
+  return value;
+}
 
 export const PATCH = route<Ctx>(async (req, ctx) => {
   const user = await requireUser();
@@ -16,6 +22,8 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
       title: has(body, "title") ? text(body.title, "Titel", { max: 160 }) : undefined,
       parentId: has(body, "parentId") ? nullableInteger(body.parentId, "Übergeordneter Knoten") : undefined,
       position: has(body, "position") ? finite(body.position, "Position") : undefined,
+      // Knoten-Task: "open" und "done" kennzeichnen den Knoten, null nimmt das Kästchen weg.
+      todo: has(body, "todo") ? todo(body.todo) : undefined,
     },
     user.id,
   );

@@ -40,6 +40,9 @@ export interface Board {
   memberIds: number[];
 }
 
+/** Stand eines Knoten-Tasks: Er lässt sich direkt in der Mindmap abhaken und steht nicht im Board. */
+export type NodeTodo = "open" | "done";
+
 /** Knoten einer Mindmap. parentId = null heisst: hängt direkt am Board (Wurzel). */
 export interface MindNode {
   id: number;
@@ -49,6 +52,10 @@ export interface MindNode {
   position: number;
   /** Seit wann er unter diesem Elternknoten hängt (null: eben erst, der Server hat noch nicht geantwortet). */
   addedAt: string | null;
+  /** Knoten-Task (null: keiner). Hat der Knoten einen Task im Board, gilt nur dieser. */
+  todo: NodeTodo | null;
+  /** Seit wann der Knoten-Task abgehakt ist. Setzt der Server. */
+  todoDoneAt: string | null;
 }
 
 /** Neue Stelle eines Knotens in seiner Mindmap. Ohne parentId bleibt er unter dem bisherigen Elternknoten. */

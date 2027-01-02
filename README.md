@@ -148,16 +148,20 @@ Weitere Befehle: `npm run build`, `npm run lint`.
   ziehen, «↑»/«↓» in der Knotenleiste oder Alt+↑/↓.
 - **Checkliste:** Unterknoten eines Knotens mit Task zeigen ein Kästchen. Ein Klick darauf (oder «In Checkliste» in der
   Knotenleiste) trägt den Knoten als Checklistenpunkt in diesen Task ein. Das Kästchen wird danach lila, abgehakt grün.
-- **Erledigt in der Mindmap:** Ein Knoten mit erledigtem Task (oder abgehakt in der Checkliste des übergeordneten Tasks)
-  wird grün, bekommt einen Haken und ist durchgestrichen. Was dann schon darunter hängt und keinen eigenen Task hat, gilt
-  als miterledigt.
+- **Knoten-Task:** «Knoten-Task» in der Knotenleiste gibt dem Knoten ein Kästchen zum Abhaken, ohne dass ein Task im Board
+  entsteht. Ein Klick auf das Kästchen erledigt ihn, ein zweiter öffnet ihn wieder. Nochmals «Knoten-Task» entfernt es.
+  - «Als Task» oder Ziehen in eine Spalte macht daraus einen Task im Board; das Kästchen verschwindet dann.
+  - Beim Kopieren des Knotens bleibt das Kästchen beim Original. Auf Spiegelknoten steht nur, was erledigt ist.
+- **Erledigt in der Mindmap:** Ein Knoten mit erledigtem Task (oder abgehakt als Knoten-Task bzw. in der Checkliste des
+  übergeordneten Tasks) wird grün, bekommt einen Haken und ist durchgestrichen. Was dann schon darunter hängt und keinen
+  eigenen Task hat, gilt als miterledigt.
   - Kommt danach ein Punkt dazu (neu erfasst, eingefügt oder von einem anderen Knoten hierher verschoben), ist er offen.
     Alle Knoten darüber zeigen dann einen halb gefüllten Kreis: teilweise erledigt. Mit der Maus darauf steht, wie viele
     Punkte noch offen sind.
   - Ein Knoten ohne eigenen Task ist erledigt, sobald alles darunter erledigt ist, und teilweise erledigt, sobald ein Teil
     davon erledigt ist.
-  - Den neuen Punkt erledigen: «Als Task» oder «In Checkliste» und dort abhaken. Oder den Task des oberen Knotens nochmals
-    auf «Erledigt» setzen (zuerst in eine andere Spalte), dann gilt wieder alles darunter als erledigt.
+  - Den neuen Punkt erledigen: «Knoten-Task», «Als Task» oder «In Checkliste» und dort abhaken. Oder den oberen Knoten
+    wieder öffnen und nochmals erledigen, dann gilt wieder alles ohne eigenen Task darunter als erledigt.
   - Der Task im Board bleibt, wo er ist. Spiegelknoten zeigen den Stand des Originals, zählen aber nicht als Unterpunkt.
 - **Knoten verbinden:** «Verbinden» in der Knotenleiste, dann das Ziel anklicken. Es steht danach als gestrichelter
   Spiegelknoten unter dem ersten Knoten. Pfeile quer durch die Mindmap gibt es nicht.

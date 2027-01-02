@@ -216,6 +216,8 @@ export function placeBranches(
     title,
     position: under === null ? prev + gap * ++top : i,
     addedAt: null,
+    todo: null,
+    todoDoneAt: null,
   }));
 }
 

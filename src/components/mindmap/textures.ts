@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { STATUS_META, type Board, type Task } from "@/lib/types";
 import type { Progress } from "@/lib/progress";
 import type { CardAction } from "./keys";
-import { ACTION_SIZE, actionsWidth, cardActions, lineHeight, type LayoutNode, type NodeKind } from "./layout";
+import { ACTION_SIZE, MARK_X, actionsWidth, cardActions, lineHeight, type LayoutNode, type NodeKind } from "./layout";
 
 // Erzeugt die Canvas-Texturen für Karten, Ebenen und Leuchteffekte. Texturen werden
 // über einen Schlüssel geteilt und per Referenzzählung freigegeben.
@@ -44,9 +44,15 @@ export function cornerRadius(kind: NodeKind) {
   return kind === "root" ? 12 : 9;
 }
 
-/** Platz für das Zeichen «erledigt» bzw. «teilweise erledigt» vor dem Titel. */
+/** Breite eines Zeichens vor dem Titel. */
 const MARK_W = 20;
-const markSpace = (n: LayoutNode) => (n.progress ? MARK_W : 0);
+
+/** Zeichen vor dem Titel: bei einem Knoten-Task das Kästchen, sonst der Haken; dazu der Halbkreis für «teilweise». */
+function marksOf({ todo, progress }: LayoutNode): ("todo" | Progress["state"])[] {
+  if (!todo) return progress ? [progress.state] : [];
+  return progress?.state === "partial" ? ["todo", "partial"] : ["todo"];
+}
+const markSpace = (n: LayoutNode) => marksOf(n).length * MARK_W;
 
 const DONE = "#34D399";
 const DONE_BG = "#12241F";
@@ -80,6 +86,28 @@ function drawMark(ctx: CanvasRenderingContext2D, state: Progress["state"], x: nu
     ctx.beginPath();
     ctx.arc(x, y, 6.2, Math.PI / 2, -Math.PI / 2);
     ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Kästchen eines Knoten-Tasks zum Abhaken, (x, y) ist die Mitte. */
+function drawTodo(ctx: CanvasRenderingContext2D, done: boolean, hot: boolean, x: number, y: number) {
+  ctx.save();
+  roundRect(ctx, x - 7, y - 7, 14, 14, 4);
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = hot ? "#A78BFA" : done ? DONE : "#A1A1B5";
+  ctx.fillStyle = done ? DONE : hot ? "#2A2140" : "#15151D";
+  ctx.fill();
+  ctx.stroke();
+  if (done || hot) {
+    ctx.strokeStyle = done ? "#0F0F14" : "#A78BFA";
+    ctx.lineWidth = 1.9;
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(x - 3.4, y + 0.2);
+    ctx.lineTo(x - 1, y + 2.7);
+    ctx.lineTo(x + 3.5, y - 2.5);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -252,7 +280,7 @@ export class TextureFactory {
   card(n: LayoutNode, board: Board, hot: CardAction | null = null): TexRef {
     const status = n.task?.status ?? "-";
     const fold = n.childCount === 0 ? "-" : n.folded ? `f${n.hiddenCount}` : "o";
-    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.progress?.state ?? "-"}|${n.check ?? "-"}|${n.mirrorCount}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
+    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.todo ?? "-"}|${n.progress?.state ?? "-"}|${n.check ?? "-"}|${n.mirrorCount}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
     return this.acquire(key, () => this.drawCard(n, board, hot));
   }
 
@@ -310,6 +338,13 @@ export class TextureFactory {
     const spots = cardActions(n);
     const actionsLeft = spots.length > 0 ? spots[0].x : w;
 
+    const drawMarks = () =>
+      marksOf(n).forEach((mark, i) => {
+        const x = MARK_X + i * MARK_W;
+        if (mark === "todo") drawTodo(ctx, n.todo === "done", hot === "todo", x, h / 2);
+        else drawMark(ctx, mark, x, h / 2);
+      });
+
     if (n.kind === "branch") {
       roundRect(ctx, 1, 1, w - 2, h - 2, 9);
       ctx.fillStyle = done ? DONE_BG : "#1C1C26";
@@ -317,7 +352,7 @@ export class TextureFactory {
       ctx.lineWidth = 2;
       ctx.strokeStyle = done ? DONE : board.color;
       ctx.stroke();
-      if (n.progress) drawMark(ctx, n.progress.state, 17, h / 2);
+      drawMarks();
       const dotSpace = n.task ? 14 : 0;
       const textRight = actionsLeft - 6 - dotSpace;
       const textLeft = 10 + markSpace(n);
@@ -344,7 +379,7 @@ export class TextureFactory {
     ctx.lineWidth = 1;
     ctx.strokeStyle = done ? hexToRgba(DONE, 0.55) : n.progress ? hexToRgba(DONE, 0.3) : "#2A2A38";
     ctx.stroke();
-    if (n.progress) drawMark(ctx, n.progress.state, 17, h / 2);
+    drawMarks();
 
     if (n.task) {
       const meta = STATUS_META[n.task.status];

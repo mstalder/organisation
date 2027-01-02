@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
 import type { ChecklistState } from "@/lib/checklist";
+import type { NodeTodo } from "@/lib/types";
 import { clip } from "./client";
 import {
   ArrowDownIcon,
@@ -26,6 +27,8 @@ interface Props {
   kind: "root" | "node";
   title: string;
   hasTask: boolean;
+  /** Knoten-Task, nur in der Mindmap (null: keiner). */
+  todo: NodeTodo | null;
   descendants: number;
   /** So viele Karten hängen darunter: Unterknoten und Spiegel. */
   cardsBelow: number;
@@ -48,6 +51,8 @@ interface Props {
   /** withTasks: verknüpfte Tasks mitlöschen, statt nur ihre Verknüpfung zu lösen. */
   onDelete(withTasks: boolean): void;
   onMakeTask(): void;
+  /** Als Knoten-Task kennzeichnen bzw. das Kästchen wieder entfernen. */
+  onToggleTodo(): void;
   onOpenTask(): void;
   onAddToChecklist(): void;
   /** Ziel für eine Verbindung wählen. */
@@ -231,9 +236,21 @@ export default function NodeToolbar(props: Props) {
                   Task öffnen
                 </button>
               ) : (
-                <button type="button" className="tb" onClick={props.onMakeTask} title="Als Task in «Ideen» anlegen">
+                <button type="button" className="tb" onClick={props.onMakeTask} title="Als Task ins Board stellen">
                   <ArrowRightIcon size={14} />
                   Als Task
+                </button>
+              )}
+              {!props.hasTask && (
+                <button
+                  type="button"
+                  className={`tb${props.todo ? " listed" : ""}`}
+                  onClick={props.onToggleTodo}
+                  aria-pressed={props.todo !== null}
+                  title={props.todo ? "Kästchen wieder entfernen" : "Mit Kästchen zum Abhaken, nur hier in der Mindmap (nicht im Board)"}
+                >
+                  <CheckSquareIcon size={14} />
+                  Knoten-Task
                 </button>
               )}
               {props.checklist && (

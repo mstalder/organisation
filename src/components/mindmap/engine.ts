@@ -10,7 +10,7 @@ import {
   actionAt,
   actionLabel,
   buildGraph,
-  cardActions,
+  hasAction,
   layoutBoard,
   progressLabel,
   type BoardLayout,
@@ -612,7 +612,7 @@ export class MindmapEngine {
       const checklist = t ? t.checklist.map((c) => `${c.done ? "x" : "o"}${c.text}`).join("\u0001") : "";
       const fold = this.data.collapsed.has(n.id) ? "z" : "";
       parts.push(`${n.id}:${n.parentId}:${n.position}:${fold}:${n.title}:${t ? `${t.status}:${t.title}:${checklist}` : ""}`);
-      parts.push(this.progressSignature(n.id));
+      parts.push(`${n.todo ?? ""}${this.progressSignature(n.id)}`);
       parts.push(`>${linksTo.get(n.id)?.length ?? 0}`);
       for (const link of linksFrom.get(n.id) ?? []) parts.push(this.mirrorSignature(link.toId, mirrorKey(link.id)));
     }
@@ -1149,7 +1149,7 @@ export class MindmapEngine {
     const found = this.findCard(this.hoverKey);
     if (!found) return;
     const action = this.hoverAction;
-    const valid = action && cardActions(found.card.node).some((spot) => spot.action === action) ? action : null;
+    const valid = action && hasAction(found.card.node, action) ? action : null;
     this.setHover(found.card, valid);
   }
 

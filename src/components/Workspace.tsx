@@ -18,6 +18,7 @@ import {
   type MindNode,
   type NodeLink,
   type NodeMove,
+  type NodeTodo,
   type SessionUser,
   type Status,
   type Task,
@@ -714,7 +715,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     if (parentId !== null) expandTo(parentId, true);
     const temp = nextTempId();
     const position = nextSiblingPosition(state.nodes, boardId, parentId);
-    const node: MindNode = { id: temp, boardId, parentId, title, position, addedAt: null };
+    const node: MindNode = { id: temp, boardId, parentId, title, position, addedAt: null, todo: null, todoDoneAt: null };
     void mutate<MindNode>(
       (s) => ({
         ...s,
@@ -1047,18 +1048,28 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     toast(`«${node.title}» ist jetzt ein Checklistenpunkt von «${parent.title}»`, "ok");
   };
 
+  /** Kennzeichnet einen Knoten als Knoten-Task, hakt ihn ab oder nimmt das Kästchen weg. Ins Board kommt nichts. */
+  const setTodo = (nodeId: number, todo: NodeTodo | null) => {
+    void mutate(
+      (s) => ({ ...s, nodes: s.nodes.map((n) => (n.id === nodeId ? { ...n, todo, todoDoneAt: null } : n)) }),
+      () => api<MutationResult<never>>("PATCH", `/api/nodes/${real(nodeId)}`, { todo }),
+    );
+  };
+
+  /** Ins Board stellen. Ein abgehakter Knoten-Task ist auch dort erledigt. */
   const makeTask = (node: MindNode) => {
-    const list = columnList("ideen", mode === "gestapelt" ? node.boardId : null);
+    const status: Status = node.todo === "done" ? "erledigt" : "ideen";
+    const list = columnList(status, mode === "gestapelt" ? node.boardId : null);
     const id = createTask({
       boardId: node.boardId,
       nodeId: node.id,
       title: node.title,
-      status: "ideen",
+      status,
       position: positionAt(list, list.length),
       assigneeId: user.id,
     });
     flash(id);
-    toast(`Task «${node.title}» in Ideen angelegt`, "ok");
+    toast(`Task «${node.title}» in ${STATUS_META[status].label} angelegt`, "ok");
   };
 
   const saveBoard = (boardId: number | null, values: BoardValues) => {
@@ -1525,6 +1536,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     } else if (sel.kind === "node") {
       if (action === "fold") toggleFold(sel.nodeId);
       else if (action === "mirrors") showNextMirror(sel.nodeId);
+      else if (action === "todo") setTodo(sel.nodeId, nodeById.get(sel.nodeId)?.todo === "done" ? "open" : "done");
       else addToParentChecklist(sel.nodeId);
     }
   });
@@ -1696,10 +1708,12 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     : 0;
   const mirroredNode = activeSelection?.kind === "mirror" ? nodeById.get(activeSelection.nodeId) : undefined;
   const selectedParentTask = selectedNode ? parentTaskOf(selectedNode) : null;
-  const selectedChecklist =
+  const parentChecklist =
     selectedNode && selectedParentTask
       ? { taskTitle: selectedParentTask.title, state: checklistState(selectedParentTask, selectedNode.title) }
       : null;
+  // Ein Knoten-Task hat schon ein Kästchen und wird nicht auch noch in eine Checkliste eingetragen.
+  const selectedChecklist = selectedNode?.todo && parentChecklist?.state === "add" ? null : parentChecklist;
   const addNodeTitle = selectedBoard
     ? `Neuer Knoten unter «${(selectedNode ?? mirroredNode ?? selectedBoard).title}» (N)`
     : "Neuer Knoten (N)";
@@ -1988,6 +2002,10 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
                     kind={activeSelection.kind}
                     title={selectedNode?.title ?? selectedBoard.title}
                     hasTask={Boolean(selectedTask)}
+                    todo={selectedNode?.todo ?? null}
+                    onToggleTodo={() => {
+                      if (selectedNode) setTodo(selectedNode.id, selectedNode.todo ? null : "open");
+                    }}
                     descendants={selectedSubtree?.size ?? 0}
                     cardsBelow={(selectedSubtree?.size ?? 0) + selectedMirrorCount}
                     folded={selectedNode ? collapsed.has(selectedNode.id) : false}

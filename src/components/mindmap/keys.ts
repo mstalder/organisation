@@ -20,9 +20,9 @@ export interface MirrorSelection {
 /**
  * Zeichen auf einer Knotenkarte: «+» legt einen Unterknoten an, «check» trägt den Knoten in die Checkliste ein,
  * «fold» klappt die Unterknoten zu bzw. wieder auf, «mirrors» springt zu den Spiegeln des Knotens und «origin» von einem
- * Spiegel zum Original.
+ * Spiegel zum Original. «todo» ist das Kästchen eines Knoten-Tasks vor dem Titel.
  */
-export type CardAction = "add" | "check" | "fold" | "mirrors" | "origin";
+export type CardAction = "add" | "check" | "fold" | "mirrors" | "origin" | "todo";
 
 /** Ablegen auf einer Knotenkarte: darunter einhängen oder als Geschwister davor bzw. danach einreihen. */
 export type DropZone = "into" | "before" | "after";

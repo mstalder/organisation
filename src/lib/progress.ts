@@ -14,8 +14,8 @@ export interface Progress {
 const since = (at: string | null | undefined) => (at ? Date.parse(at) : Infinity);
 
 /**
- * Seit wann der Knoten selbst erledigt ist (null: offen). Es zählt sein Task oder das Häkchen in der Checkliste des
- * übergeordneten Tasks. Hat er beides nicht, ist er mit dem Knoten darüber erledigt, ausser er kam erst danach dazu.
+ * Seit wann der Knoten selbst erledigt ist (null: offen). Ein Knoten-Task hat sein eigenes Kästchen. Sonst zählt der Task
+ * im Board oder das Häkchen in der Checkliste des übergeordneten Tasks. Hat er nichts davon, ist er mit dem Knoten darüber erledigt, ausser er kam erst danach dazu.
  */
 export function doneSince(
   node: MindNode,
@@ -23,6 +23,7 @@ export function doneSince(
   check: ChecklistItem | undefined,
   parentDone: number | null,
 ): number | null {
+  if (!task && node.todo) return node.todo === "done" ? since(node.todoDoneAt) : null;
   const own = [
     ...(task?.status === "erledigt" ? [since(task.doneAt)] : []),
     ...(check?.done ? [since(check.doneAt)] : []),
@@ -58,7 +59,7 @@ export function progressOf(
       below += r.open;
       any ||= r.any;
     }
-    const selfOpen = done === null && (task !== null || check !== undefined || kids.length === 0);
+    const selfOpen = done === null && (task !== null || node.todo !== null || check !== undefined || kids.length === 0);
     const open = below + (selfOpen ? 1 : 0);
     if (any) result.set(node.id, { state: open === 0 ? "done" : "partial", open: below });
     return { open, any };

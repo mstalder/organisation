@@ -139,6 +139,12 @@ UPDATE tasks t
  WHERE t.checklist @> '[{"done": true}]'::jsonb;
 `;
 
+// Knoten-Tasks: Knoten, die sich in der Mindmap abhaken lassen, ohne dass ein Task im Board steht.
+const SCHEMA_V8 = `
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS todo text CHECK (todo IN ('open', 'done'));
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS todo_done_at timestamptz;
+`;
+
 // Start-Logins. Gespeichert werden nur scrypt-Hashes, keine Klartext-Passwörter.
 // Nach dem ersten Login das Passwort unter "Konto" ändern.
 const SEED_USERS = [
@@ -338,6 +344,7 @@ const MIGRATIONS: Migration[] = [
   { version: 5, name: "board-members", up: async (client) => void (await client.query(SCHEMA_V5)) },
   { version: 6, name: "node-links", up: async (client) => void (await client.query(SCHEMA_V6)) },
   { version: 7, name: "done-since", up: async (client) => void (await client.query(SCHEMA_V7)) },
+  { version: 8, name: "node-todo", up: async (client) => void (await client.query(SCHEMA_V8)) },
 ];
 
 const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));

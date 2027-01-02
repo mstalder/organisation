@@ -10,6 +10,7 @@ import {
   type NewNode,
   type NodeLink,
   type NodeMove,
+  type NodeTodo,
   type Role,
   type Status,
   type Task,
@@ -26,7 +27,7 @@ const BOARD_JSON = `json_build_object(
 
 const NODE_JSON = `json_build_object(
   'id', n.id, 'boardId', n.board_id, 'parentId', n.parent_id, 'title', n.title, 'position', n.position,
-  'addedAt', n.added_at)`;
+  'addedAt', n.added_at, 'todo', n.todo, 'todoDoneAt', n.todo_done_at)`;
 
 const LINK_JSON = `json_build_object('id', l.id, 'fromId', l.from_id, 'toId', l.to_id)`;
 
@@ -229,10 +230,10 @@ export async function createNodes(input: {
 
 export async function updateNode(
   id: number,
-  patch: Partial<{ title: string; parentId: number | null; position: number }>,
+  patch: Partial<{ title: string; parentId: number | null; position: number; todo: NodeTodo | null }>,
   userId: number,
 ): Promise<void> {
-  const current = await query<{ board_id: number; parent_board: number | null; cyclic: boolean }>(
+  const current = await query<{ board_id: number; parent_board: number | null; cyclic: boolean; has_task: boolean }>(
     `WITH RECURSIVE sub AS (
        SELECT id FROM nodes WHERE id = $1::int
        UNION ALL
@@ -240,7 +241,8 @@ export async function updateNode(
      )
      SELECT n.board_id,
             (SELECT p.board_id FROM nodes p WHERE p.id = $2::int) AS parent_board,
-            EXISTS (SELECT 1 FROM sub WHERE sub.id = $2::int) AS cyclic
+            EXISTS (SELECT 1 FROM sub WHERE sub.id = $2::int) AS cyclic,
+            EXISTS (SELECT 1 FROM tasks t WHERE t.node_id = $1::int) AS has_task
        FROM nodes n WHERE n.id = $1::int`,
     [id, patch.parentId ?? null],
   );
@@ -274,6 +276,11 @@ export async function updateNode(
     }
   }
   if (patch.position !== undefined) add("position", patch.position);
+  if (patch.todo !== undefined) {
+    if (patch.todo !== null && node.has_task) throw new HttpError(400, "Der Knoten hat schon einen Task im Board.");
+    add("todo", patch.todo);
+    sets.push(`todo_done_at = ${patch.todo === "done" ? "CASE WHEN todo = 'done' THEN todo_done_at ELSE now() END" : "NULL"}`);
+  }
   if (sets.length === 0) return;
 
   await transaction(async (client) => {
@@ -427,6 +434,10 @@ export async function createTask(
               $7::date, $8::int, $9::int, CASE WHEN $5::text = 'erledigt' THEN now() END
         WHERE $2::int IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2::int AND board_id = $1::int)
        RETURNING *
+     ),
+     -- Ab jetzt zählt der Task im Board, nicht mehr das Kästchen im Knoten.
+     n AS (
+       UPDATE nodes SET todo = NULL, todo_done_at = NULL FROM t WHERE nodes.id = t.node_id AND nodes.todo IS NOT NULL
      )
      SELECT ${TASK_JSON} AS item FROM t LEFT JOIN users u ON u.id = t.updated_by`,
     [
@@ -511,14 +522,16 @@ export async function updateTask(id: number, patch: TaskPatch, userId: number): 
     sets.push(`node_id = CASE WHEN tasks.board_id = ${boardParam} THEN tasks.node_id ELSE NULL END`);
   }
 
-  // Ein verknüpfter Knoten trägt den Namen seines Tasks: beim Umbenennen mitziehen (umgekehrt siehe updateNode).
-  const renameNode =
-    patch.title === undefined
+  // Ein verknüpfter Knoten trägt den Namen seines Tasks: beim Umbenennen mitziehen (umgekehrt siehe updateNode). Und er
+  // ist kein Knoten-Task mehr.
+  const syncNode =
+    patch.title === undefined && patch.nodeId == null
       ? ""
       : `,
      n AS (
-       UPDATE nodes SET title = t.title FROM t
-        WHERE nodes.id = t.node_id AND nodes.title IS DISTINCT FROM t.title
+       UPDATE nodes SET todo = NULL, todo_done_at = NULL${patch.title === undefined ? "" : ", title = t.title"} FROM t
+        WHERE nodes.id = t.node_id
+          AND (nodes.todo IS NOT NULL${patch.title === undefined ? "" : " OR nodes.title IS DISTINCT FROM t.title"})
        RETURNING nodes.board_id
      ),
      touch AS (UPDATE boards SET updated_at = now() WHERE id IN (SELECT board_id FROM n))`;
@@ -528,7 +541,7 @@ export async function updateTask(id: number, patch: TaskPatch, userId: number): 
        UPDATE tasks SET ${sets.join(", ")}
         WHERE id = $1::int ${nodeCheck}
        RETURNING *
-     )${renameNode}
+     )${syncNode}
      SELECT ${TASK_JSON} AS item FROM t LEFT JOIN users u ON u.id = t.updated_by`,
     values,
   );
