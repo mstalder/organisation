@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { STATUS_META, type Board, type Task } from "@/lib/types";
+import type { Progress } from "@/lib/progress";
 import type { CardAction } from "./keys";
 import { ACTION_SIZE, actionsWidth, cardActions, lineHeight, type LayoutNode, type NodeKind } from "./layout";
 
@@ -43,6 +44,46 @@ export function cornerRadius(kind: NodeKind) {
   return kind === "root" ? 12 : 9;
 }
 
+/** Platz für das Zeichen «erledigt» bzw. «teilweise erledigt» vor dem Titel. */
+const MARK_W = 20;
+const markSpace = (n: LayoutNode) => (n.progress ? MARK_W : 0);
+
+const DONE = "#34D399";
+const DONE_BG = "#12241F";
+const DONE_TEXT = "#A1A1B5";
+
+/** Beschriftung der Pille: Kam nach dem Erledigen etwas dazu, ist «Erledigt» nicht mehr die ganze Wahrheit. */
+function statusLabel(n: LayoutNode, task: Task) {
+  return task.status === "erledigt" && n.progress?.state === "partial" ? "Teilweise" : STATUS_META[task.status].label;
+}
+
+/** Grüner Kreis mit Haken (erledigt) bzw. halb gefüllter Kreis (teilweise), (x, y) ist die Mitte. */
+function drawMark(ctx: CanvasRenderingContext2D, state: Progress["state"], x: number, y: number) {
+  ctx.save();
+  ctx.fillStyle = ctx.strokeStyle = DONE;
+  ctx.beginPath();
+  if (state === "done") {
+    ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#0F0F14";
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(x - 3, y + 0.2);
+    ctx.lineTo(x - 0.8, y + 2.5);
+    ctx.lineTo(x + 3.2, y - 2.3);
+    ctx.stroke();
+  } else {
+    ctx.arc(x, y, 6.2, 0, Math.PI * 2);
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 6.2, Math.PI / 2, -Math.PI / 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 /** Auf Spiegeln steht vor dem Titel die Kette. */
 const MIRROR_TEXT_X = 30;
 
@@ -73,17 +114,17 @@ export class TextureFactory {
   }
 
   preferredWidth = (n: LayoutNode) => {
-    if (n.kind === "mirror") return this.measure(n.title, 500, 12) + 42 + actionsWidth(n);
-    const actions = actionsWidth(n) + 6;
+    if (n.kind === "mirror") return this.measure(n.title, 500, 12) + 42 + markSpace(n) + actionsWidth(n);
+    const actions = actionsWidth(n) + 6 + markSpace(n);
     if (n.kind === "branch") return this.measure(n.title, 600, 13) + 26 + (n.task ? 14 : 0) + actions;
     if (n.kind === "leaf") {
-      return this.measure(n.title, 600, 12) + 22 + (n.task ? this.pillWidth(n.task) + 6 : 0) + actions;
+      return this.measure(n.title, 600, 12) + 22 + (n.task ? this.pillWidth(n, n.task) + 6 : 0) + actions;
     }
     return 136;
   };
 
-  private pillWidth(task: Task) {
-    return this.measure(STATUS_META[task.status].label, 500, 11) + 23;
+  private pillWidth(n: LayoutNode, task: Task) {
+    return this.measure(statusLabel(n, task), 500, 11) + 23;
   }
 
   /** Schrift des Kartentitels je Kartenart. */
@@ -96,10 +137,10 @@ export class TextureFactory {
   /** Platz für den Titel bei der Kartenbreite n.w – dieselben Masse wie beim Zeichnen in drawCard. */
   private titleWidth(n: LayoutNode) {
     if (n.kind === "root") return n.w - 16;
-    const actionsLeft = n.w - actionsWidth(n);
+    const actionsLeft = n.w - actionsWidth(n) - markSpace(n);
     if (n.kind === "mirror") return actionsLeft - 6 - MIRROR_TEXT_X;
     if (n.kind === "branch") return actionsLeft - 6 - (n.task ? 14 : 0) - 10;
-    return actionsLeft - 6 - (n.task ? this.pillWidth(n.task) + 6 : 0) - 10;
+    return actionsLeft - 6 - (n.task ? this.pillWidth(n, n.task) + 6 : 0) - 10;
   }
 
   /** Titel einer Karte, auf die Kartenbreite umgebrochen: Es bleibt immer der ganze Text sichtbar. */
@@ -211,7 +252,7 @@ export class TextureFactory {
   card(n: LayoutNode, board: Board, hot: CardAction | null = null): TexRef {
     const status = n.task?.status ?? "-";
     const fold = n.childCount === 0 ? "-" : n.folded ? `f${n.hiddenCount}` : "o";
-    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.check ?? "-"}|${n.mirrorCount}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
+    const key = `card|${n.kind}|${n.w}x${n.h}|${board.color}|${status}|${n.progress?.state ?? "-"}|${n.check ?? "-"}|${n.mirrorCount}|${fold}|${hot ?? "-"}|${n.title}|${this.family}`;
     return this.acquire(key, () => this.drawCard(n, board, hot));
   }
 
@@ -219,6 +260,14 @@ export class TextureFactory {
     const { w, h } = n;
     const [canvas, ctx] = this.canvas(w, h);
     ctx.textBaseline = "middle";
+    const done = n.progress?.state === "done";
+    /** Eine Zeile des Titels, auf erledigten Karten durchgestrichen. */
+    const writeLine = (line: string, x: number, y: number) => {
+      ctx.fillText(line, x, y + 0.5);
+      if (!done) return;
+      const width = ctx.measureText(line).width;
+      ctx.fillRect(ctx.textAlign === "center" ? x - width / 2 : x, y, width, 1);
+    };
 
     if (n.kind === "root") {
       roundRect(ctx, 0, 0, w, h, 12);
@@ -246,13 +295,14 @@ export class TextureFactory {
       ctx.setLineDash([]);
       ctx.strokeStyle = "#A1A1B5";
       drawIcon(ctx, CHAIN_ICON, 17, h / 2, 12);
-      ctx.fillStyle = "#B9B9C9";
+      if (n.progress) drawMark(ctx, n.progress.state, MIRROR_TEXT_X + 6, h / 2);
+      ctx.fillStyle = done ? "#8A8AA0" : "#B9B9C9";
       ctx.font = this.font(...this.titleFont(n.kind));
       ctx.textAlign = "left";
       const lines = this.titleLines(n);
       const lh = lineHeight(n.kind);
       const start = h / 2 - ((lines.length - 1) * lh) / 2;
-      lines.forEach((line, i) => ctx.fillText(line, MIRROR_TEXT_X, start + i * lh + 0.5));
+      lines.forEach((line, i) => writeLine(line, MIRROR_TEXT_X + markSpace(n), start + i * lh));
       this.drawActions(ctx, n, hot);
       return canvas;
     }
@@ -262,20 +312,22 @@ export class TextureFactory {
 
     if (n.kind === "branch") {
       roundRect(ctx, 1, 1, w - 2, h - 2, 9);
-      ctx.fillStyle = "#1C1C26";
+      ctx.fillStyle = done ? DONE_BG : "#1C1C26";
       ctx.fill();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = board.color;
+      ctx.strokeStyle = done ? DONE : board.color;
       ctx.stroke();
+      if (n.progress) drawMark(ctx, n.progress.state, 17, h / 2);
       const dotSpace = n.task ? 14 : 0;
       const textRight = actionsLeft - 6 - dotSpace;
-      ctx.fillStyle = "#ECECF1";
+      const textLeft = 10 + markSpace(n);
+      ctx.fillStyle = done ? DONE_TEXT : "#ECECF1";
       ctx.font = this.font(600, 13);
       ctx.textAlign = "center";
       const lines = this.titleLines(n);
       const lh = lineHeight(n.kind);
       const start = h / 2 - ((lines.length - 1) * lh) / 2;
-      lines.forEach((line, i) => ctx.fillText(line, (10 + textRight) / 2, start + i * lh + 0.5));
+      lines.forEach((line, i) => writeLine(line, (textLeft + textRight) / 2, start + i * lh));
       if (n.task) {
         ctx.beginPath();
         ctx.arc(actionsLeft - 12, h / 2, 3.5, 0, Math.PI * 2);
@@ -287,16 +339,18 @@ export class TextureFactory {
     }
 
     roundRect(ctx, 0.5, 0.5, w - 1, h - 1, 9);
-    ctx.fillStyle = "#1C1C26";
+    ctx.fillStyle = done ? DONE_BG : "#1C1C26";
     ctx.fill();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = "#2A2A38";
+    ctx.strokeStyle = done ? hexToRgba(DONE, 0.55) : n.progress ? hexToRgba(DONE, 0.3) : "#2A2A38";
     ctx.stroke();
+    if (n.progress) drawMark(ctx, n.progress.state, 17, h / 2);
 
     if (n.task) {
       const meta = STATUS_META[n.task.status];
+      const label = statusLabel(n, n.task);
       ctx.font = this.font(500, 11);
-      const labelW = ctx.measureText(meta.label).width;
+      const labelW = ctx.measureText(label).width;
       const pw = labelW + 23;
       const ph = 20;
       const px = actionsLeft - 6 - pw;
@@ -309,21 +363,16 @@ export class TextureFactory {
       ctx.fill();
       ctx.fillStyle = "#C4B5FD";
       ctx.textAlign = "left";
-      ctx.fillText(meta.label, px + 17, h / 2 + 0.5);
+      ctx.fillText(label, px + 17, h / 2 + 0.5);
     }
 
-    const done = n.task?.status === "erledigt";
     ctx.font = this.font(600, 12);
     ctx.textAlign = "left";
-    ctx.fillStyle = done ? "#A1A1B5" : "#ECECF1";
+    ctx.fillStyle = done ? DONE_TEXT : "#ECECF1";
     const lines = this.titleLines(n);
     const lh = lineHeight(n.kind);
     const start = h / 2 - ((lines.length - 1) * lh) / 2;
-    lines.forEach((line, i) => {
-      const y = start + i * lh;
-      ctx.fillText(line, 10, y + 0.5);
-      if (done) ctx.fillRect(10, y, ctx.measureText(line).width, 1);
-    });
+    lines.forEach((line, i) => writeLine(line, 10 + markSpace(n), start + i * lh));
     this.drawActions(ctx, n, hot);
     return canvas;
   }

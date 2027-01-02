@@ -47,6 +47,8 @@ export interface MindNode {
   parentId: number | null;
   title: string;
   position: number;
+  /** Seit wann er unter diesem Elternknoten hängt (null: eben erst, der Server hat noch nicht geantwortet). */
+  addedAt: string | null;
 }
 
 /** Neue Stelle eines Knotens in seiner Mindmap. Ohne parentId bleibt er unter dem bisherigen Elternknoten. */
@@ -80,6 +82,8 @@ export interface ChecklistItem {
   id: string;
   text: string;
   done: boolean;
+  /** Seit wann er abgehakt ist. Setzt der Server. */
+  doneAt?: string;
 }
 
 export interface Task {
@@ -92,6 +96,8 @@ export interface Task {
   position: number;
   dueDate: string | null;
   checklist: ChecklistItem[];
+  /** Seit wann er erledigt ist. Setzt der Server (null: offen, oder er hat noch nicht geantwortet). */
+  doneAt: string | null;
   updatedAt: string;
   updatedBy: string | null;
   /** Zuständige Person (users.id) oder null = nicht zugewiesen. */

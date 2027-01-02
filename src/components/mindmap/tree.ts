@@ -163,7 +163,9 @@ export function withMoves(nodes: MindNode[], moves: readonly NodeMove[]): MindNo
   const byId = new Map(moves.map((m) => [m.id, m]));
   return nodes.map((n) => {
     const move = byId.get(n.id);
-    return move ? { ...n, ...move } : n;
+    if (!move) return n;
+    const moved = move.parentId !== undefined && move.parentId !== n.parentId;
+    return { ...n, ...move, addedAt: moved ? null : n.addedAt };
   });
 }
 
@@ -213,6 +215,7 @@ export function placeBranches(
     parentId: under === null ? parentId : ids[under],
     title,
     position: under === null ? prev + gap * ++top : i,
+    addedAt: null,
   }));
 }
 

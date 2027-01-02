@@ -25,13 +25,15 @@ const BOARD_JSON = `json_build_object(
   'memberIds', coalesce((SELECT json_agg(mm.user_id ORDER BY mm.user_id) FROM board_members mm WHERE mm.board_id = b.id), '[]'::json))`;
 
 const NODE_JSON = `json_build_object(
-  'id', n.id, 'boardId', n.board_id, 'parentId', n.parent_id, 'title', n.title, 'position', n.position)`;
+  'id', n.id, 'boardId', n.board_id, 'parentId', n.parent_id, 'title', n.title, 'position', n.position,
+  'addedAt', n.added_at)`;
 
 const LINK_JSON = `json_build_object('id', l.id, 'fromId', l.from_id, 'toId', l.to_id)`;
 
 const TASK_JSON = `json_build_object(
   'id', t.id, 'boardId', t.board_id, 'nodeId', t.node_id, 'title', t.title, 'description', t.description,
   'status', t.status, 'position', t.position, 'dueDate', t.due_date, 'checklist', t.checklist,
+  'doneAt', t.done_at,
   'updatedAt', t.updated_at, 'updatedBy', u.display_name, 'assigneeId', t.assignee_id)`;
 
 /** Alle registrierten Benutzer, nur ID, Anzeigename und Rolle (Auswahl «Zuständig», wer ein Board sieht). */
@@ -261,6 +263,8 @@ export async function updateNode(
       }
     }
     add("parent_id", patch.parentId);
+    // Unter einem anderen Knoten ist er neu: Ist dieser schon erledigt, gilt der Punkt dort als offen.
+    sets.push(`added_at = CASE WHEN parent_id IS DISTINCT FROM $${values.length}::int THEN now() ELSE added_at END`);
     if (patch.position === undefined) {
       values.push(patch.parentId);
       sets.push(
@@ -308,7 +312,8 @@ export async function moveNodes(viewer: Viewer, moves: NodeMove[]): Promise<void
     await client.query(
       `UPDATE nodes n
           SET position = m.position,
-              parent_id = CASE WHEN m.reparent THEN m.parent_id ELSE n.parent_id END
+              parent_id = CASE WHEN m.reparent THEN m.parent_id ELSE n.parent_id END,
+              added_at = CASE WHEN m.reparent AND n.parent_id IS DISTINCT FROM m.parent_id THEN now() ELSE n.added_at END
          FROM unnest($1::int[], $2::float8[], $3::boolean[], $4::int[]) AS m(id, position, reparent, parent_id)
         WHERE n.id = m.id`,
       [
@@ -416,10 +421,10 @@ export async function createTask(
 ): Promise<Task> {
   const { rows } = await query<{ item: Task }>(
     `WITH t AS (
-       INSERT INTO tasks (board_id, node_id, title, description, status, position, due_date, updated_by, assignee_id)
+       INSERT INTO tasks (board_id, node_id, title, description, status, position, due_date, updated_by, assignee_id, done_at)
        SELECT $1::int, $2::int, $3::text, $4::text, $5::text,
               coalesce($6::float8, (SELECT max(position) FROM tasks WHERE status = $5::text) + 1024, 1024),
-              $7::date, $8::int, $9::int
+              $7::date, $8::int, $9::int, CASE WHEN $5::text = 'erledigt' THEN now() END
         WHERE $2::int IS NULL OR EXISTS (SELECT 1 FROM nodes WHERE id = $2::int AND board_id = $1::int)
        RETURNING *
      )
@@ -452,6 +457,20 @@ export interface TaskPatch {
   assigneeId?: number | null;
 }
 
+/** Ergänzt, seit wann die Punkte abgehakt sind: Schon bisher abgehakte behalten ihren Zeitpunkt. */
+async function withDoneAt(taskId: number, checklist: ChecklistItem[]): Promise<ChecklistItem[]> {
+  const { rows } = await query<{ checklist: ChecklistItem[]; now: string }>(
+    "SELECT checklist, to_json(now()) AS now FROM tasks WHERE id = $1",
+    [taskId],
+  );
+  const before = new Map(rows[0]?.checklist.map((item) => [item.id, item]));
+  return checklist.map((item) => {
+    if (!item.done) return item;
+    const old = before.get(item.id);
+    return { ...item, doneAt: (old?.done ? old.doneAt : undefined) ?? rows[0]?.now };
+  });
+}
+
 export async function updateTask(id: number, patch: TaskPatch, userId: number): Promise<Task> {
   const values: unknown[] = [id, userId];
   const sets: string[] = ["updated_at = now()", "updated_by = $2::int"];
@@ -462,10 +481,14 @@ export async function updateTask(id: number, patch: TaskPatch, userId: number): 
 
   if (patch.title !== undefined) add("title", patch.title);
   if (patch.description !== undefined) add("description", patch.description);
-  if (patch.status !== undefined) add("status", patch.status);
+  if (patch.status !== undefined) {
+    add("status", patch.status);
+    const now = patch.status === "erledigt" ? "CASE WHEN status = 'erledigt' THEN done_at ELSE now() END" : "NULL";
+    sets.push(`done_at = ${now}`);
+  }
   if (patch.position !== undefined) add("position", patch.position, "::float8");
   if (patch.dueDate !== undefined) add("due_date", patch.dueDate, "::date");
-  if (patch.checklist !== undefined) add("checklist", JSON.stringify(patch.checklist), "::jsonb");
+  if (patch.checklist !== undefined) add("checklist", JSON.stringify(await withDoneAt(id, patch.checklist)), "::jsonb");
   if (patch.assigneeId !== undefined) add("assignee_id", patch.assigneeId, "::int");
 
   // Nur Parameter übergeben, die im SQL vorkommen (sonst kann Postgres ihren Typ nicht bestimmen).

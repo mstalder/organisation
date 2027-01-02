@@ -3,6 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { progressOf, type Progress } from "@/lib/progress";
 import type { Board, MindNode, NodeLink, Task } from "@/lib/types";
 import { bandPaths, type Box } from "./band";
 import {
@@ -11,6 +12,7 @@ import {
   buildGraph,
   cardActions,
   layoutBoard,
+  progressLabel,
   type BoardLayout,
   type LayoutNode,
   type MindGraph,
@@ -169,6 +171,7 @@ export class MindmapEngine {
 
   private data: EngineData = { boards: [], nodes: [], links: [], tasks: [], collapsed: new Set(), openMirrors: new Set() };
   private graph: MindGraph = buildGraph([], []);
+  private progress: ReadonlyMap<number, Progress> = new Map();
   private fontsReady = false;
   private disposed = false;
   private raf = 0;
@@ -559,6 +562,8 @@ export class MindmapEngine {
       taskCount.set(t.boardId, (taskCount.get(t.boardId) ?? 0) + 1);
     }
 
+    this.progress = progressOf([...this.graph.tops.values()].flat(), this.graph.children, taskByNode);
+
     const present = new Set<number>();
     this.data.boards.forEach((board, order) => {
       present.add(board.id);
@@ -575,6 +580,7 @@ export class MindmapEngine {
           board,
           graph: this.graph,
           taskByNode,
+          progress: this.progress,
           taskCount: count,
           collapsed: this.data.collapsed,
           openMirrors: this.data.openMirrors,
@@ -606,18 +612,24 @@ export class MindmapEngine {
       const checklist = t ? t.checklist.map((c) => `${c.done ? "x" : "o"}${c.text}`).join("\u0001") : "";
       const fold = this.data.collapsed.has(n.id) ? "z" : "";
       parts.push(`${n.id}:${n.parentId}:${n.position}:${fold}:${n.title}:${t ? `${t.status}:${t.title}:${checklist}` : ""}`);
+      parts.push(this.progressSignature(n.id));
       parts.push(`>${linksTo.get(n.id)?.length ?? 0}`);
       for (const link of linksFrom.get(n.id) ?? []) parts.push(this.mirrorSignature(link.toId, mirrorKey(link.id)));
     }
     return parts.join("|");
   }
 
-  /** Was ein Spiegel zeigt: den Titel des Originals und die Anzahl Unterknoten, aufgeklappt auch diese. */
+  private progressSignature(nodeId: number) {
+    const p = this.progress.get(nodeId);
+    return p ? `${p.state}${p.open}` : "";
+  }
+
+  /** Was ein Spiegel zeigt: Titel und Stand des Originals und die Anzahl Unterknoten, aufgeklappt auch diese. */
   private mirrorSignature(nodeId: number, key: string): string {
     const children = this.graph.children.get(nodeId) ?? [];
     const open = this.data.openMirrors.has(key) ? children : [];
     return [
-      `${key}:${children.length}:${this.graph.byId.get(nodeId)?.title}`,
+      `${key}:${children.length}:${this.graph.byId.get(nodeId)?.title}:${this.progressSignature(nodeId)}`,
       ...open.map((child) => this.mirrorSignature(child.id, `${key}/${child.id}`)),
     ].join("|");
   }
@@ -1103,7 +1115,7 @@ export class MindmapEngine {
     if (found) this.setCardHot(found.view, found.card, this.hoverAction);
     const canvas = this.renderer.domElement;
     canvas.style.cursor = this.cursorFor(card?.node ?? null, action, marks);
-    const label = card && action ? actionLabel(card.node, action) : "";
+    const label = !card ? "" : action ? actionLabel(card.node, action) : progressLabel(card.node);
     if (canvas.title !== label) canvas.title = label;
   }
 

@@ -622,7 +622,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
     assigneeId: number | null;
   }) => {
     const temp = nextTempId();
-    const optimistic: Task = { id: temp, description: "", dueDate: null, checklist: [], ...input, ...stamp() };
+    const optimistic: Task = { id: temp, description: "", dueDate: null, checklist: [], doneAt: null, ...input, ...stamp() };
     void mutate<Task>(
       (s) => ({ ...s, tasks: [...s.tasks, optimistic] }),
       async () => {
@@ -649,6 +649,7 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
         tasks: s.tasks.map((t) => {
           if (t.id !== id) return t;
           const next: Task = { ...t, ...patch, ...stamp() };
+          if (next.status !== t.status) next.doneAt = null;
           // Board gewechselt: die Verknüpfung zur alten Mindmap löst der Server ebenfalls.
           if (patch.boardId !== undefined && patch.boardId !== t.boardId && patch.nodeId === undefined) next.nodeId = null;
           return next;
@@ -712,7 +713,8 @@ export default function Workspace({ user, initialState }: { user: SessionUser; i
   const createNode = (boardId: number, parentId: number | null, title: string, linkTaskId?: number) => {
     if (parentId !== null) expandTo(parentId, true);
     const temp = nextTempId();
-    const node: MindNode = { id: temp, boardId, parentId, title, position: nextSiblingPosition(state.nodes, boardId, parentId) };
+    const position = nextSiblingPosition(state.nodes, boardId, parentId);
+    const node: MindNode = { id: temp, boardId, parentId, title, position, addedAt: null };
     void mutate<MindNode>(
       (s) => ({
         ...s,

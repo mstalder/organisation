@@ -1,4 +1,5 @@
 import { findChecklistItem } from "./checklist";
+import { doneSince } from "./progress";
 import { parseLines } from "./richtext";
 import type { AppState, ChecklistItem, MindNode, Task } from "./types";
 
@@ -50,19 +51,17 @@ export function claudeInputOf({ nodes, tasks }: Pick<AppState, "nodes" | "tasks"
 
   /** Checklistenpunkte, die auch als Knoten dastehen. Sie kommen kein zweites Mal. */
   const listed = new Set<ChecklistItem>();
-  const collect = (parentId: number, parentTask: Task | null, parentDone: boolean): Item[] =>
+  const collect = (parentId: number, parentTask: Task | null, parentDone: number | null): Item[] =>
     (children.get(parentId) ?? []).flatMap((node) => {
       if (seen.has(node.id)) return [];
       seen.add(node.id);
       const task = taskByNode.get(node.id) ?? null;
       const check = parentTask ? findChecklistItem(parentTask, node.title) : undefined;
       if (check) listed.add(check);
-      // Erledigt ist ein Knoten mit seinem Task oder mit dem Häkchen in der Checkliste des übergeordneten Tasks. Hat er
-      // beides nicht, gilt für ihn, was für den Knoten darüber gilt.
-      const done = task?.status === "erledigt" || (check ? check.done : !task && parentDone);
-      return { title: node.title, task, done, children: collect(node.id, task ?? parentTask, done) };
+      const done = doneSince(node, task, check, parentDone);
+      return { title: node.title, task, done: done !== null, children: collect(node.id, task ?? parentTask, done) };
     });
-  const items = collect(nodeId, topTask, false);
+  const items = collect(nodeId, topTask, null);
   if (!top || items.length === 0) return null;
 
   const open = count(items, false);

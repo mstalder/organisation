@@ -124,6 +124,21 @@ CREATE INDEX IF NOT EXISTS node_links_from_idx ON node_links (from_id);
 CREATE INDEX IF NOT EXISTS node_links_to_idx ON node_links (to_id);
 `;
 
+// Seit wann ein Task erledigt, ein Checklistenpunkt abgehakt ist und ein Knoten an seiner Stelle hängt: Daran erkennt die
+// Mindmap Punkte, die erst nach dem Erledigen dazukamen. Für Bisheriges gilt die letzte Änderung am Task.
+const SCHEMA_V7 = `
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS added_at timestamptz NOT NULL DEFAULT now();
+UPDATE nodes SET added_at = created_at;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS done_at timestamptz;
+UPDATE tasks SET done_at = updated_at WHERE status = 'erledigt';
+UPDATE tasks t
+   SET checklist = (SELECT jsonb_agg(CASE WHEN (c.item->>'done')::boolean
+                                          THEN c.item || jsonb_build_object('doneAt', t.updated_at) ELSE c.item END
+                                     ORDER BY c.nr)
+                      FROM jsonb_array_elements(t.checklist) WITH ORDINALITY AS c(item, nr))
+ WHERE t.checklist @> '[{"done": true}]'::jsonb;
+`;
+
 // Start-Logins. Gespeichert werden nur scrypt-Hashes, keine Klartext-Passwörter.
 // Nach dem ersten Login das Passwort unter "Konto" ändern.
 const SEED_USERS = [
@@ -322,6 +337,7 @@ const MIGRATIONS: Migration[] = [
   { version: 4, name: "task-assignee", up: async (client) => void (await client.query(SCHEMA_V4)) },
   { version: 5, name: "board-members", up: async (client) => void (await client.query(SCHEMA_V5)) },
   { version: 6, name: "node-links", up: async (client) => void (await client.query(SCHEMA_V6)) },
+  { version: 7, name: "done-since", up: async (client) => void (await client.query(SCHEMA_V7)) },
 ];
 
 const LATEST = Math.max(...MIGRATIONS.map((m) => m.version));

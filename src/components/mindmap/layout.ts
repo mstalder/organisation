@@ -1,4 +1,5 @@
 import { checklistState, type ChecklistState } from "@/lib/checklist";
+import type { Progress } from "@/lib/progress";
 import type { Board, MindNode, NodeLink, Task } from "@/lib/types";
 import { mirrorKey, nodeKey, rootKey, type CardAction } from "./keys";
 
@@ -25,6 +26,8 @@ export interface LayoutNode {
   check: ChecklistState | null;
   /** So viele Spiegel dieses Knotens gibt es. */
   mirrorCount: number;
+  /** Ganz oder teilweise erledigt, bei Spiegeln wie das Original (null: noch nichts). */
+  progress: Progress | null;
   /** Anzahl direkter Unterknoten und Spiegel darunter (auch wenn zugeklappt). */
   childCount: number;
   /** Zugeklappt: Die Unterknoten sind ausgeblendet. */
@@ -210,6 +213,13 @@ export function actionLabel(n: LayoutNode, action: CardAction): string {
   return `Als Checklistenpunkt in «${parent}» eintragen`;
 }
 
+/** Erklärt das Zeichen «teilweise erledigt», leer bei allen anderen Karten. */
+export function progressLabel({ progress }: LayoutNode): string {
+  if (progress?.state !== "partial") return "";
+  if (progress.open === 0) return "Teilweise erledigt: Darunter ist alles erledigt, nur der Task selbst ist noch offen";
+  return `Teilweise erledigt: Darunter ${progress.open === 1 ? "ist noch 1 Punkt" : `sind noch ${progress.open} Punkte`} offen`;
+}
+
 /** Werte, die nur einzelne Karten haben. Lage und Grösse kommen erst in den Schritten 2 bis 4 dazu. */
 const PLAIN = {
   nodeId: null,
@@ -218,6 +228,7 @@ const PLAIN = {
   parentTask: null,
   check: null,
   mirrorCount: 0,
+  progress: null,
   childCount: 0,
   folded: false,
   hiddenCount: 0,
@@ -231,6 +242,7 @@ export interface LayoutInput {
   board: Board;
   graph: MindGraph;
   taskByNode: ReadonlyMap<number, Task>;
+  progress: ReadonlyMap<number, Progress>;
   taskCount: number;
   /** Zugeklappte Knoten: Ihre Unterknoten werden nicht angezeigt. */
   collapsed: ReadonlySet<number>;
@@ -242,7 +254,7 @@ export interface LayoutInput {
 }
 
 export function layoutBoard(input: LayoutInput): BoardLayout {
-  const { board, graph, taskByNode, taskCount, collapsed, openMirrors, preferredWidth, lineCount } = input;
+  const { board, graph, taskByNode, progress, taskCount, collapsed, openMirrors, preferredWidth, lineCount } = input;
   const boardId = board.id;
   const tops = graph.tops.get(boardId) ?? [];
   const root: LayoutNode = {
@@ -297,6 +309,7 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
         parentTask,
         check: parentTask ? checklistState(parentTask, n.title) : null,
         mirrorCount: graph.linksTo.get(n.id)?.length ?? 0,
+        progress: progress.get(n.id) ?? null,
         childCount,
         folded,
         hiddenCount: folded ? countBelow(n.id) : 0,
@@ -320,6 +333,7 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
       parentKey,
       depth,
       title: graph.byId.get(nodeId)?.title ?? "",
+      progress: progress.get(nodeId) ?? null,
       childCount: children.length,
       folded,
       hiddenCount: folded ? children.length : 0,
